@@ -1,0 +1,174 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { HULL_IDS, HULLS, type HullId } from "./classes";
+import { datan2, dcos, dsin, wrapAngle } from "./dmath";
+import { clearAt, LAND } from "./map";
+import { findPath, lineClear, passable } from "./path";
+import { makeRng, rnd } from "./rng";
+import { addShip, createWorld, hashState, step, TICK_HZ, type Command, type World } from "./world";
+
+describe("決定論の数学", () => {
+  it("dsin / dcos / datan2 は Math とほぼ同じ", () => {
+    for (let i = 0; i <= 2000; i++) {
+      const x = -20 + i * 0.02;
+      expect(Math.abs(dsin(x) - Math.sin(x))).toBeLessThan(1e-6);
+      expect(Math.abs(dcos(x) - Math.cos(x))).toBeLessThan(1e-6);
+    }
+    for (let i = 0; i < 500; i++) {
+      const a = i * 0.0127 * 7, y = Math.sin(a) * (1 + i), x = Math.cos(a) * (1 + i);
+      expect(Math.abs(wrapAngle(datan2(y, x) - Math.atan2(y, x)))).toBeLessThan(1e-6);
+    }
+    expect(datan2(0, 0)).toBe(0);
+  });
+
+  it("sim のソースは端末で結果が変わる関数を使わない", () => {
+    const dir = __dirname;
+    const bad = /Math\.(sin|cos|tan|asin|acos|atan|atan2|exp|log|pow|hypot|random|cbrt|sinh|cosh|tanh)\b|Date\.|performance\.|\*\*/;
+    for (const f of readdirSync(dir).filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts"))) {
+      const lines = readFileSync(join(dir, f), "utf8").split("\n");
+      lines.forEach((l, i) => {
+        const code = l.replace(/\/\/.*$/, "").replace(/^\s*\*.*$/, "").replace(/\/\*\*.*$/, "");
+        expect(bad.test(code), `${f}:${i + 1}: ${l.trim()}`).toBe(false);
+      });
+    }
+  });
+});
+
+describe("マップ", () => {
+  const w = createWorld(7);
+  const m = w.map;
+  it("同じ seed なら同じ", () => {
+    expect(createWorld(7).map.cells).toEqual(m.cells);
+    expect(createWorld(8).map.cells).not.toEqual(m.cells);
+  });
+  it("90° 回転対称", () => {
+    const N = m.size;
+    for (let z = 0; z < N; z += 3) for (let x = 0; x < N; x += 3) expect(m.cells[x * N + (N - 1 - z)]).toBe(m.cells[z * N + x]);
+  });
+  it("母港のまわりは戦艦が通れる", () => {
+    for (const b of m.bases) expect(passable(m, Math.floor(b.z) * m.size + Math.floor(b.x), "battleship")).toBe(true);
+  });
+  it("母港どうしは戦艦の経路でつながる", () => {
+    const [a, , c] = m.bases;
+    const p = findPath(m, a!.x, a!.z, c!.x, c!.z, "battleship");
+    expect(p).not.toBeNull();
+  });
+});
+
+describe("経路", () => {
+  const w = createWorld(11);
+  const m = w.map;
+  it("経路の各区間は見通せて、最後は行き先(または近くの通れる点)", () => {
+    const r = makeRng(3);
+    let n = 0;
+    for (let k = 0; k < 60; k++) {
+      const hull: HullId = HULL_IDS[k % 4]!;
+      const sx = 10 + rnd(r) * 236, sz = 10 + rnd(r) * 236, gx = 10 + rnd(r) * 236, gz = 10 + rnd(r) * 236;
+      if (!passable(m, Math.floor(sz) * m.size + Math.floor(sx), hull)) continue;
+      const p = findPath(m, sx, sz, gx, gz, hull);
+      if (!p) continue;
+      n++;
+      let cx = sx, cz = sz;
+      for (let i = 0; i < p.length; i += 2) { expect(lineClear(m, cx, cz, p[i]!, p[i + 1]!, hull)).toBe(true); cx = p[i]!; cz = p[i + 1]!; }
+    }
+    expect(n).toBeGreaterThan(30);
+  });
+});
+
+function randomBattle(seed: number, ticks: number, perSide = 20): { w: World; log: Command[][] } {
+  const w = createWorld(seed);
+  const r = makeRng(seed + 1);
+  w.map.bases.forEach((b, p) => {
+    for (let i = 0; i < perSide; i++) {
+      const hull = HULL_IDS[i % 4]!;
+      addShip(w, p, hull, b.x + (i % 5) * 4 - 8, b.z + Math.floor(i / 5) * 5 - 6, rnd(r) * 6);
+    }
+  });
+  // 置いた場所が陸に近すぎる艦は捨てる(試験の都合)
+  w.state.ships = w.state.ships.filter((s) => clearAt(w.map, s.x, s.z, HULLS[s.hull].beam * 0.5, HULLS[s.hull].deep));
+  const log: Command[][] = [];
+  for (let t = 0; t < ticks; t++) {
+    const cmds: Command[] = [];
+    if (t % 40 === 0) {
+      for (let p = 0; p < 4; p++) {
+        const mine = w.state.ships.filter((s) => s.owner === p);
+        const pick = mine.filter(() => rnd(r) < 0.4).map((s) => s.id);
+        if (pick.length) cmds.push({ t: "move", player: p, ids: pick, x: 20 + rnd(r) * 216, z: 20 + rnd(r) * 216, h: rnd(r) < 0.5 ? rnd(r) * 6 : null });
+      }
+    }
+    log.push(cmds);
+    step(w, cmds);
+  }
+  return { w, log };
+}
+
+describe("世界", () => {
+  it("同じ命令列なら同じハッシュ(記録から再生できる)", () => {
+    const a = randomBattle(5, 600);
+    const b = createWorld(5);
+    // 艦の配置も同じ手順で作り直す
+    const c = randomBattle(5, 600);
+    expect(hashState(a.w.state)).toBe(hashState(c.w.state));
+    expect(b.state.tick).toBe(0);
+  });
+
+  it("どの艦も陸(深い艦は浅瀬も)に入らない・速さは上限以下", () => {
+    const { w } = randomBattle(9, 1500);
+    for (const s of w.state.ships) {
+      const h = HULLS[s.hull];
+      expect(clearAt(w.map, s.x, s.z, h.beam * 0.5, h.deep), `ship ${s.id} ${s.hull} at ${s.x.toFixed(1)},${s.z.toFixed(1)}`).toBe(true);
+      expect(s.v).toBeLessThanOrEqual(h.vmax + 1e-9);
+      expect(w.map.cells[Math.floor(s.z) * w.map.size + Math.floor(s.x)]).not.toBe(LAND);
+    }
+  });
+
+  it("1 隻の移動: 行き先に着いて止まり、旋回は半径を守る", () => {
+    for (const hull of HULL_IDS) {
+      const w = createWorld(13);
+      const b = w.map.bases[0]!;
+      const s = addShip(w, 0, hull, b.x, b.z, 0);
+      // 真後ろへ(U ターン)
+      const gx = b.x - 25, gz = b.z + 4;
+      step(w, [{ t: "move", player: 0, ids: [s.id], x: Math.max(6, gx), z: gz }]);
+      let maxRate = 0, prevH = s.h;
+      for (let t = 0; t < TICK_HZ * 120 && s.goal; t++) {
+        step(w);
+        const dh = Math.abs(wrapAngle(s.h - prevH)) * TICK_HZ;
+        const allowed = Math.max(s.v, HULLS[hull].vmax * 0.3) / HULLS[hull].turnR;
+        maxRate = Math.max(maxRate, dh - allowed);
+        prevH = s.h;
+      }
+      expect(s.goal, hull).toBeNull();
+      expect(maxRate).toBeLessThan(1e-6);
+      for (let t = 0; t < 50; t++) step(w);
+      expect(s.v).toBeLessThan(0.05);
+    }
+  });
+
+  it("着いたときの向きを指定できる", () => {
+    const w = createWorld(13);
+    const b = w.map.bases[0]!;
+    const s = addShip(w, 0, "destroyer", b.x, b.z, 0);
+    const want = Math.PI / 2;
+    step(w, [{ t: "move", player: 0, ids: [s.id], x: b.x + 30, z: b.z + 10, h: want }]);
+    let arrivedAt = -1, aligned = -1;
+    for (let t = 0; t < TICK_HZ * 120 && (s.goal || s.pivot !== null); t++) {
+      step(w);
+      if (!s.goal && arrivedAt < 0) arrivedAt = t;
+      if (!s.goal && s.pivot === null) aligned = t;
+    }
+    expect(s.goal).toBeNull();
+    expect(s.h).toBeCloseTo(want, 6);
+    // 止まって向きを直す時間は短い(曲がりきってから着いている)
+    expect(aligned - arrivedAt).toBeLessThan(TICK_HZ * 6);
+  });
+
+  it("他人の艦は動かせない", () => {
+    const w = createWorld(13);
+    const b = w.map.bases[0]!;
+    const s = addShip(w, 0, "destroyer", b.x, b.z, 0);
+    step(w, [{ t: "move", player: 1, ids: [s.id], x: b.x + 30, z: b.z }]);
+    expect(s.goal).toBeNull();
+  });
+});

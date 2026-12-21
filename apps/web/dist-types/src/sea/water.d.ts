@@ -13,6 +13,7 @@ export declare class Water {
     private amps;
     private q;
     constructor(sunDir: THREE.Vector3, q: WaterQuality);
+    setShore(tex: THREE.Texture, size: number): void;
     setQuality(q: WaterQuality): void;
     update(waves: readonly Wave[], sea: number, t: number, target: THREE.Vector3, cam: THREE.Vector3): void;
 }

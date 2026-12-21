@@ -1,0 +1,2 @@
+{ "name": "@fleet/sim", "version": "0.0.0", "private": true, "type": "module", "main": "src/index.ts", "types": "src/index.ts",
+  "scripts": { "bench": "vite-node scripts/bench.ts" } }

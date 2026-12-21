@@ -34,14 +34,20 @@ const VERT = /* glsl */ `
 uniform vec4 uW[4];   // dx, dz, k, w
 uniform float uA[4];
 uniform vec2 uCenter;
-varying vec3 vWorld; varying vec3 vN; varying float vH; varying float vCrest;
+uniform sampler2D uShore; uniform float uMapSize;
+varying vec3 vWorld; varying vec2 vShore; varying vec3 vN; varying float vH; varying float vCrest;
 void main(){
   vec2 p = position.xz + uCenter;
   vec3 q = vec3(p.x, 0., p.y);
   vec3 n = vec3(0.,1.,0.);
   float crest = 0.;
+  // 岸の近くでは波を小さく(陸に波が食い込まないように)。R = 陸までの距離/8、G = 浅瀬
+  vec2 suv = (p + uMapSize*.5) / uMapSize;
+  vec2 sh = (suv.x < 0. || suv.y < 0. || suv.x > 1. || suv.y > 1.) ? vec2(1.,0.) : texture2D(uShore, suv).rg;
+  float damp = smoothstep(0.02, .4, sh.x);
+  vShore = sh;
   for (int i=0;i<4;i++){
-    vec4 w = uW[i]; float a = uA[i];
+    vec4 w = uW[i]; float a = uA[i] * damp;
     float th = w.z*(w.x*p.x + w.y*p.y) - w.w*uTime;
     float c = cos(th), s = sin(th);
     q.x += w.x*a*c; q.z += w.y*a*c; q.y += a*s;
@@ -53,7 +59,7 @@ void main(){
 }`;
 
 const FRAG = /* glsl */ `
-varying vec3 vWorld; varying vec3 vN; varying float vH; varying float vCrest;
+varying vec3 vWorld; varying vec3 vN; varying float vH; varying float vCrest; varying vec2 vShore;
 uniform float uSea; uniform float uAmpSum;
 uniform vec3 uCam;
 void main(){
@@ -79,6 +85,9 @@ void main(){
   vec3 body = mix(deep, shallow, hN*.55 * (1. - .4*uSea/8.));
   // 光が波の薄いところを通り抜ける色(太陽側の波の背)
   body += vec3(.0,.18,.14) * pow(max(dot(n,uSunDir),0.), 2.) * hN * .6;
+  // 浅瀬と岸: 明るい緑がかった色、岸に寄せる白波の帯
+  float shallow2 = (1. - smoothstep(0., .3, vShore.x)) * .55 + vShore.y * .35;
+  body = mix(body, vec3(.16,.52,.50), clamp(shallow2, 0., .8));
   vec3 col = mix(body, refl, F);
   float sp = pow(max(dot(R,uSunDir),0.), 500.);
   col += vec3(1.,.93,.78) * sp * .7;
@@ -87,6 +96,9 @@ void main(){
   float ft = .88 - .17*uSea/8.;
   float foam = smoothstep(ft, ft + .1, hN + vCrest*.4 + (fn-.5)*.22);
   foam *= smoothstep(2., 5., uSea) * (1. - smoothstep(60., 220., dist)*.7);
+  float band = 1. - smoothstep(.03, .16, vShore.x);
+  float surf = band * smoothstep(.35, .95, sin(vShore.x*60. - uTime*1.6 + fn*3.)*.5 + .5) * (.55 + .45*fn);
+  foam = max(foam, surf * (.6 + .4*smoothstep(0., 6., uSea)));
   col = mix(col, vec3(.93,.97,.98), clamp(foam,0.,1.)*.85);
   // 遠景は地平線の色へ溶かす
   float fogK = 1. - exp(-pow(dist/420., 1.6));
@@ -106,13 +118,16 @@ export class Water {
       defines: { CLOUDS: q.clouds, DETAIL: q.detail },
       uniforms: {
         uW: { value: this.wv }, uA: { value: this.amps }, uCenter: { value: new THREE.Vector2() },
-        uTime: { value: 0 }, uSea: { value: 2 }, uAmpSum: { value: 0 }, uSunDir: { value: sunDir }, uCam: { value: new THREE.Vector3() },
+        uTime: { value: 0 }, uSea: { value: 2 }, uShore: { value: null }, uMapSize: { value: 1 }, uAmpSum: { value: 0 }, uSunDir: { value: sunDir }, uCam: { value: new THREE.Vector3() },
       },
       vertexShader: `uniform float uTime;\n${VERT}`,
       fragmentShader: `${SKY_CHUNK}\n${FRAG}`,
     });
     this.mesh = new THREE.Mesh(polarGrid(q.rings, q.sectors, 700), this.mat);
     this.mesh.frustumCulled = false;
+  }
+  setShore(tex: THREE.Texture, size: number): void {
+    this.mat.uniforms.uShore!.value = tex; this.mat.uniforms.uMapSize!.value = size;
   }
   setQuality(q: WaterQuality): void {
     this.q = q;

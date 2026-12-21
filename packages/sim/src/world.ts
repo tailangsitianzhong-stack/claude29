@@ -1,0 +1,335 @@
+/**
+ * sim の本体: 固定刻み(10 Hz)で進む、決定論のシミュレーション(docs/r2-sim.md)。
+ * - 同じ seed・同じ命令列なら、どの端末でも同じ結果(hashState が一致)。
+ * - 命令は「どの刻みで効くか」を持つ。オンライン(R11)では全員がその刻みに同じ命令を入れる。
+ * - state は JSON にできる形だけ。map は seed から作り直せるので state に入れない。
+ */
+import { HULLS, STEERAGE, type HullId } from "./classes";
+import { clamp, datan2, dcos, dlen, dsin, wrapAngle } from "./dmath";
+import { clearAt, generateTestMap, type MapData } from "./map";
+
+function landDist(m: MapData, x: number, z: number, deep: boolean): number {
+  const cx = Math.floor(x), cz = Math.floor(z);
+  if (cx < 0 || cz < 0 || cx >= m.size || cz >= m.size) return 0;
+  const i = cz * m.size + cx;
+  return deep ? m.distShoal[i]! : m.distLand[i]!;
+}
+import { findPath } from "./path";
+import { makeRng, type Rng } from "./rng";
+
+export const TICK_HZ = 10;
+export const DT = 1 / TICK_HZ;
+/** 1 刻みで計算する経路の数の上限(重い刻みを作らない。数で決めるので決定論) */
+export const PATHS_PER_TICK = 4;
+/** 到着とみなす距離(u) */
+export const ARRIVE_R = 0.6;
+
+export interface Ship {
+  id: number;
+  owner: number;
+  hull: HullId;
+  x: number;
+  z: number;
+  /** 向き(ラジアン、+x が 0、+z へ回る向きが正) */
+  h: number;
+  /** 速さ(u/s) */
+  v: number;
+  /** 行き先と、着いたときの向き(null = 指定なし) */
+  goal: { x: number; z: number; h: number | null } | null;
+  /** 経路の折れ点 [x, z, …](最後が行き先)と、いま向かっている点 */
+  path: number[];
+  pi: number;
+  /** 経路の計算待ち */
+  needPath: boolean;
+  /** 陸にぶつかって作り直した回数(つまったら諦めるため) */
+  stuck: number;
+  /** 着いたあと、止まったまま合わせる向き(null = なし)。曲がりきれなかった分だけをゆっくり直す */
+  pivot: number | null;
+}
+
+export interface GameState {
+  tick: number;
+  seed: number;
+  rng: Rng;
+  nextId: number;
+  ships: Ship[];
+}
+
+export type Command =
+  | { t: "move"; player: number; ids: number[]; x: number; z: number; h?: number | null }
+  | { t: "stop"; player: number; ids: number[] }
+  | { t: "spawn"; player: number; hull: HullId; x: number; z: number; h: number };
+
+export interface World {
+  map: MapData;
+  state: GameState;
+}
+
+export interface WorldOptions { mapSize?: number }
+
+export function createWorld(seed: number, opts: WorldOptions = {}): World {
+  const map = generateTestMap(seed, opts.mapSize ?? 256);
+  const state: GameState = { tick: 0, seed, rng: makeRng(seed ^ 0x5eed), nextId: 1, ships: [] };
+  return { map, state };
+}
+
+export function addShip(w: World, owner: number, hull: HullId, x: number, z: number, h: number): Ship {
+  const s: Ship = { id: w.state.nextId++, owner, hull, x, z, h: wrapAngle(h), v: 0, goal: null, path: [], pi: 0, needPath: false, stuck: 0, pivot: null };
+  w.state.ships.push(s);
+  return s;
+}
+
+/**
+ * 複数の艦をまとめて動かすときの、艦ごとの行き先。
+ * いまの並び(重心からのずれ)を保ち、広がりすぎていれば縮める。R3 で隊形(横陣など)に置き換える。
+ */
+export function groupTargets(ships: Ship[], x: number, z: number): { x: number; z: number }[] {
+  if (ships.length === 1) return [{ x, z }];
+  let cx = 0, cz = 0;
+  for (const s of ships) { cx += s.x; cz += s.z; }
+  cx /= ships.length; cz /= ships.length;
+  const maxSpread = 3.5 * Math.sqrt(ships.length) + 2;
+  let far = 0;
+  for (const s of ships) far = Math.max(far, dlen(s.x - cx, s.z - cz));
+  const k = far > maxSpread ? maxSpread / far : 1;
+  return ships.map((s) => ({ x: x + (s.x - cx) * k, z: z + (s.z - cz) * k }));
+}
+
+function applyCommand(w: World, c: Command): void {
+  const st = w.state;
+  if (c.t === "spawn") { addShip(w, c.player, c.hull, c.x, c.z, c.h); return; }
+  const set = new Set(c.ids);
+  const ships = st.ships.filter((s) => set.has(s.id) && s.owner === c.player);
+  if (c.t === "stop") {
+    for (const s of ships) { s.goal = null; s.path = []; s.needPath = false; s.pivot = null; }
+    return;
+  }
+  const targets = groupTargets(ships, c.x, c.z);
+  ships.forEach((s, i) => {
+    const t = targets[i]!;
+    s.goal = { x: t.x, z: t.z, h: c.h ?? null };
+    s.path = []; s.pi = 0; s.needPath = true; s.stuck = 0; s.pivot = null;
+  });
+}
+
+/** 行き先の向きが決まっているときは、行き先の手前(旋回半径ぶん後ろ)を経由する */
+function planPath(w: World, s: Ship): void {
+  s.needPath = false;
+  const g = s.goal;
+  if (!g) return;
+  const hd = HULLS[s.hull];
+  let p = findPath(w.map, s.x, s.z, g.x, g.z, s.hull);
+  if (p && g.h !== null) {
+    const lead = hd.turnR * 1.2;
+    const ax = g.x - dcos(g.h) * lead, az = g.z - dsin(g.h) * lead;
+    const gx = p[p.length - 2]!, gz = p[p.length - 1]!;
+    const pre = findPath(w.map, s.x, s.z, ax, az, s.hull);
+    // 手前の点へ行けて、そこから行き先が真っすぐなら使う
+    if (pre && dlen(pre[pre.length - 2]! - ax, pre[pre.length - 1]! - az) < 0.8 && dlen(s.x - g.x, s.z - g.z) > lead * 1.5) p = [...pre, gx, gz];
+  }
+  if (!p) { s.goal = null; s.path = []; return; }
+  // 行き先が陸の上などで、近くの通れる点に変わったときは、行き先もそこにする
+  g.x = p[p.length - 2]!; g.z = p[p.length - 1]!;
+  s.path = p; s.pi = 0;
+}
+
+function steer(w: World, s: Ship): void {
+  const hd = HULLS[s.hull];
+  let vt = 0;
+  let want = s.h;
+  if (s.goal && s.path.length && !s.needPath) {
+    const last = s.path.length / 2 - 1;
+    let tx = s.path[2 * s.pi]!, tz = s.path[2 * s.pi + 1]!;
+    let d = dlen(tx - s.x, tz - s.z);
+    // いまの速さでの旋回半径(舵効きの下限より遅いと小さくなる)
+    const rNow = (hd.turnR * s.v) / Math.max(s.v, hd.vmax * STEERAGE);
+    // 折れ点の手前、曲がるのに要る長さ r・tan(θ/2) のところで次へ切り替える
+    const turnLen = (r: number, th: number) => r * (dsin(th / 2) / Math.max(0.05, dcos(th / 2)));
+    const cornerAngle = (k: number) => {
+      const ax = s.path[2 * k]!, az = s.path[2 * k + 1]!;
+      const px = k > s.pi ? s.path[2 * k - 2]! : s.x, pz = k > s.pi ? s.path[2 * k - 1]! : s.z;
+      return Math.abs(wrapAngle(datan2(s.path[2 * k + 3]! - az, s.path[2 * k + 2]! - ax) - datan2(az - pz, ax - px)));
+    };
+    let sw = 1;
+    while (s.pi < last) {
+      sw = Math.max(1, turnLen(rNow, cornerAngle(s.pi)));
+      if (d >= sw) break;
+      s.pi++;
+      tx = s.path[2 * s.pi]!; tz = s.path[2 * s.pi + 1]!;
+      d = dlen(tx - s.x, tz - s.z);
+    }
+    // 最後の区間で向きの指定があれば、行き先を通る「指定の向きの線」に乗るように、線の上の少し先の点を追う
+    const g = s.goal;
+    let along = 0, cross = 0, onLine = false;
+    if (s.pi === last && g.h !== null) {
+      const ux = dcos(g.h), uz = dsin(g.h), rx = s.x - g.x, rz = s.z - g.z;
+      along = rx * ux + rz * uz; cross = -rx * uz + rz * ux;
+      if (along < 0.5) {
+        onLine = true;
+        const ca = Math.min(0, along + Math.max(1.5, hd.turnR * 0.7));
+        tx = g.x + ux * ca; tz = g.z + uz * ca;
+        d = dlen(g.x - s.x, g.z - s.z);
+      }
+    }
+    want = datan2(tz - s.z, tx - s.x);
+    const da = Math.abs(wrapAngle(want - s.h));
+    // 曲がりがきついほど遅く(遅いほど小さく回れる)
+    vt = hd.vmax * clamp(1 - (da / Math.PI) * 0.75, 0.3, 1);
+    // 目標を通る円(いまの向きに接する)の半径 r = d / (2 sin da)。
+    // 旋回半径がそれより大きいと、目標のまわりを回り続ける → 回れる速さまで落とす。
+    // 遅いときの旋回半径は v・R / (STEERAGE・vmax)(舵効きの下限のため)
+    if (s.pi === last || d < hd.turnR) {
+      const sn = dsin(Math.min(da, Math.PI / 2));
+      const rReq = sn > 1e-6 ? d / (2 * sn) : Infinity;
+      if (rReq < hd.turnR) vt = Math.min(vt, Math.max(hd.vmax * 0.04, (rReq * 0.85 * STEERAGE * hd.vmax) / hd.turnR));
+    }
+    // 曲がり角の手前で減速: 次の区間へ角度 θ で曲がるには R・tan(θ/2) の余地が要る。
+    // 足りなければ、舵効きの下限より遅くして半径を縮める(遅いときの半径は v に比例)
+    if (s.pi < last) {
+      const nx = s.path[2 * s.pi + 2]!, nz = s.path[2 * s.pi + 3]!;
+      const th = cornerAngle(s.pi);
+      // 次の区間の半分(最後の区間で向きの指定があれば、まっすぐ整える分を残して 4 割)まで使ってよい
+      const room = dlen(nx - tx, nz - tz) * (s.pi + 1 === last && g.h !== null ? 0.4 : 0.5);
+      const need = turnLen(hd.turnR, th);
+      if (th > 0.15 && need > room) {
+        const vc = Math.max(hd.vmax * 0.05, (STEERAGE * hd.vmax * room) / need);
+        // 角の手前(切り替える距離)までに vc に落とす
+        vt = Math.min(vt, Math.sqrt(vc * vc + 2 * hd.decel * Math.max(0, d - Math.max(1, turnLen((hd.turnR * vc) / Math.max(vc, hd.vmax * STEERAGE), th)))));
+      }
+    }
+    if (s.pi === last) {
+      // 止まれる速さ: v² = 2 a d
+      vt = Math.min(vt, Math.sqrt(2 * hd.decel * Math.max(0, d - ARRIVE_R * 0.5)));
+      const arrived = d < ARRIVE_R || (onLine && along > -ARRIVE_R && Math.abs(cross) < 1.2);
+      if (arrived) {
+        if (g.h !== null && Math.abs(wrapAngle(g.h - s.h)) > 0.03) s.pivot = g.h;
+        s.goal = null; s.path = []; vt = 0; want = s.h;
+      }
+    }
+  }
+  // 前方の見張り: 艦首の先(速さ 2 秒分)が陸に近ければ、空いている側へ切って減速する
+  if (s.goal && s.v > 0.05) {
+    const look = hd.len * 0.5 + s.v * 2;
+    const probe = (a: number) => landDist(w.map, s.x + dcos(s.h + a) * look, s.z + dsin(s.h + a) * look, hd.deep);
+    const ahead = probe(0);
+    if (ahead < hd.beam) {
+      const l = probe(0.6), r = probe(-0.6);
+      want = s.h + (l >= r ? 1.2 : -1.2);
+      vt = Math.min(vt, hd.vmax * STEERAGE * 0.6);
+    }
+  }
+  // 岸のそばで、行きたい向きと大きく違う向きのまま前が塞がっていたら、進まずに先に向きを変える
+  if (s.goal && Math.abs(wrapAngle(want - s.h)) > 0.35 && !bowClear(w.map, s, hd.len * 0.5 + 0.6)) vt = 0;
+  let rate = (Math.max(s.v, hd.vmax * STEERAGE) / hd.turnR) * DT;
+  if (!s.goal && s.pivot !== null) {
+    // 止まって向きだけ直す(ふつうの旋回の半分の速さ)
+    want = s.pivot; rate *= 0.5;
+    if (Math.abs(wrapAngle(s.pivot - s.h)) <= rate) { s.h = s.pivot; s.pivot = null; }
+  }
+  const da = wrapAngle(want - s.h);
+  // 止まっていて行き先もないときは回らない
+  if (s.goal || s.pivot !== null || s.v > 0.05) s.h = wrapAngle(s.h + clamp(da, -rate, rate));
+  s.v = clamp(s.v + clamp(vt - s.v, -hd.decel * DT, hd.accel * DT), 0, hd.vmax);
+}
+
+/** 艦首から dist 先までに、船体の半分の幅が収まるか */
+function bowClear(m: MapData, s: Ship, dist: number): boolean {
+  const hd = HULLS[s.hull];
+  return clearAt(m, s.x + dcos(s.h) * dist, s.z + dsin(s.h) * dist, hd.beam * 0.3, hd.deep);
+}
+
+function advance(w: World, s: Ship): void {
+  if (s.v <= 0) return;
+  const hd = HULLS[s.hull];
+  const nx = s.x + dcos(s.h) * s.v * DT, nz = s.z + dsin(s.h) * s.v * DT;
+  // 船体の半分の幅は陸に入らない。艦首の先も見る
+  const bx = nx + dcos(s.h) * hd.len * 0.4, bz = nz + dsin(s.h) * hd.len * 0.4;
+  if (clearAt(w.map, nx, nz, hd.beam * 0.5, hd.deep) && clearAt(w.map, bx, bz, hd.beam * 0.3, hd.deep)) {
+    s.x = nx; s.z = nz;
+    return;
+  }
+  // ぶつかった: 止まる。行きたい向きを向いているのに進めないときだけ、経路を作り直す(3 回で諦める)。
+  // 向きが違うだけなら、その場で向きを変えてから進む(steer が速さ 0 で向きだけ変える)
+  s.v = 0;
+  if (!s.goal || !s.path.length) return;
+  const tx = s.path[2 * s.pi]!, tz = s.path[2 * s.pi + 1]!;
+  if (Math.abs(wrapAngle(datan2(tz - s.z, tx - s.x) - s.h)) > 0.35) return;
+  if (s.stuck < 3) { s.stuck++; s.needPath = true; }
+  else { s.goal = null; s.path = []; }
+}
+
+/** 艦どうしの重なりを、やわらかく押し広げる(4 u の格子で近くだけ調べる。id の順で決定論) */
+function separate(w: World): void {
+  const ships = w.state.ships;
+  const CELL = 4;
+  const grid = new Map<number, number[]>();
+  ships.forEach((s, i) => {
+    const k = Math.floor(s.x / CELL) * 4096 + Math.floor(s.z / CELL);
+    let a = grid.get(k);
+    if (!a) grid.set(k, (a = []));
+    a.push(i);
+  });
+  const push = new Float64Array(ships.length * 2);
+  for (let i = 0; i < ships.length; i++) {
+    const a = ships[i]!;
+    const gx = Math.floor(a.x / CELL), gz = Math.floor(a.z / CELL);
+    const ra = HULLS[a.hull].len * 0.42;
+    for (let ox = -1; ox <= 1; ox++)
+      for (let oz = -1; oz <= 1; oz++) {
+        const list = grid.get((gx + ox) * 4096 + gz + oz);
+        if (!list) continue;
+        for (const j of list) {
+          if (j <= i) continue;
+          const b = ships[j]!;
+          const rb = HULLS[b.hull].len * 0.42;
+          const dx = b.x - a.x, dz = b.z - a.z;
+          const d = dlen(dx, dz), min = ra + rb;
+          if (d >= min) continue;
+          // 同じ位置なら id の差で決まった向きへ
+          const ux = d > 1e-6 ? dx / d : 1, uz = d > 1e-6 ? dz / d : 0;
+          const over = (min - d) * 0.25;
+          // 大きい艦ほど押されにくい
+          const ma = HULLS[a.hull].len, mb = HULLS[b.hull].len;
+          const ka = mb / (ma + mb), kb = ma / (ma + mb);
+          push[2 * i] = push[2 * i]! - ux * over * ka; push[2 * i + 1] = push[2 * i + 1]! - uz * over * ka;
+          push[2 * j] = push[2 * j]! + ux * over * kb; push[2 * j + 1] = push[2 * j + 1]! + uz * over * kb;
+        }
+      }
+  }
+  ships.forEach((s, i) => {
+    const px = push[2 * i]!, pz = push[2 * i + 1]!;
+    if (!px && !pz) return;
+    const hd = HULLS[s.hull];
+    const nx = s.x + px, nz = s.z + pz;
+    // 岸へ押し込まない: 経路で空ける距離(navR)より陸に近づく押し方はしない(すでに近いなら、遠ざかる向きだけ)
+    const before = landDist(w.map, s.x, s.z, hd.deep), after = landDist(w.map, nx, nz, hd.deep);
+    if (after >= Math.min(hd.navR, before) && clearAt(w.map, nx, nz, hd.beam * 0.5, hd.deep)) { s.x = nx; s.z = nz; }
+  });
+}
+
+/** 1 刻み進める。cmds はこの刻みに効く命令(並び順も結果に効くので、全員で同じ順にする) */
+export function step(w: World, cmds: readonly Command[] = []): void {
+  for (const c of cmds) applyCommand(w, c);
+  let budget = PATHS_PER_TICK;
+  for (const s of w.state.ships) {
+    if (s.needPath && budget > 0) { planPath(w, s); budget--; }
+  }
+  for (const s of w.state.ships) steer(w, s);
+  for (const s of w.state.ships) advance(w, s);
+  separate(w);
+  w.state.tick++;
+}
+
+/** 状態のハッシュ(FNV-1a、数値はビット列で)。オンラインで全員の一致を確かめる(R11) */
+export function hashState(st: GameState): number {
+  const f = new Float64Array(1), u = new Uint32Array(f.buffer);
+  let h = 0x811c9dc5;
+  const mix = (n: number) => { h ^= n >>> 0; h = Math.imul(h, 0x01000193); };
+  const num = (x: number) => { f[0] = x; mix(u[0]!); mix(u[1]!); };
+  num(st.tick); mix(st.rng.s); num(st.nextId);
+  for (const s of st.ships) {
+    num(s.id); num(s.owner); num(s.x); num(s.z); num(s.h); num(s.v); num(s.pi); num(s.path.length); num(s.pivot ?? -9);
+    for (const p of s.path) num(p);
+  }
+  return h >>> 0;
+}

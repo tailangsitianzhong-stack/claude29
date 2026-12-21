@@ -5,4 +5,8 @@ export interface PanelItem {
     onMinus: () => void;
     onPlus: () => void;
 }
-export declare function buildPanel(items: PanelItem[]): void;
+export interface PanelAction {
+    label: string;
+    onClick: () => void;
+}
+export declare function buildPanel(items: PanelItem[], actions?: PanelAction[]): void;

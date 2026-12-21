@@ -1,1 +1,1 @@
-{ "files": [], "references": [{ "path": "apps/web" }, { "path": "apps/server" }] }
+{ "files": [], "references": [{ "path": "packages/sim" }, { "path": "apps/web" }, { "path": "apps/server" }] }
