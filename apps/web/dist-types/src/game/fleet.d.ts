@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { type Ship } from "@fleet/sim";
+import { type HullId, type Ship } from "@fleet/sim";
 import { type Wave } from "../sea/waves";
 import { WakeView } from "./wake";
 /**
@@ -11,6 +11,10 @@ export declare class FleetView {
     private half;
     readonly group: THREE.Group<THREE.Object3DEventMap>;
     private meshes;
+    private turrets;
+    private kits;
+    /** 砲塔の向き: 撃った方向を向き、5 秒撃たなければ元に戻る。反動も持つ */
+    private aim;
     private tracks;
     private m;
     private q;
@@ -22,6 +26,7 @@ export declare class FleetView {
     /** 沈んでいく艦(見た目だけ)。6 秒で消える */
     private ghosts;
     constructor(half: number, max?: number);
+    private instanced;
     /** sim が 1 刻み進んだあとに呼ぶ */
     onTick(ships: readonly Ship[]): void;
     /** 沈没の表示を始める(t は描画の時計) */
@@ -33,5 +38,18 @@ export declare class FleetView {
         owner: number;
     }, t: number): void;
     /** alpha = 前の刻みから今の刻みまでの割合(0〜1) */
-    draw(ships: readonly Ship[], alpha: number, waves: readonly Wave[], t: number, focus: THREE.Vector3): void;
+    draw(ships: readonly Ship[], alpha: number, waves: readonly Wave[], t: number, focus: THREE.Vector3, cam: THREE.Vector3, dt?: number): void;
+    private counts;
+    private tcounts;
+    private tm;
+    private tq;
+    private ax;
+    private tv;
+    private one;
+    /** 艦 1 隻を、距離に合った詳細度の船体と、砲塔のインスタンスとして並べる(this.m に艦の行列が入っている) */
+    private place;
+    private tmScale;
+    /** 砲撃の知らせ(撃った艦の砲塔を、撃った方向へ向けて、反動を付ける) */
+    onFire(id: number, bearing: number, t: number): void;
+    hullOf: Map<number, HullId>;
 }

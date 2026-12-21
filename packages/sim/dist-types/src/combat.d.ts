@@ -12,11 +12,13 @@ export interface Shell {
 }
 export type SimEvent = {
     k: "fire";
+    id: number;
     x: number;
     z: number;
     h: number;
     hull: string;
     n: number;
+    b: number;
 } | {
     k: "hit";
     x: number;

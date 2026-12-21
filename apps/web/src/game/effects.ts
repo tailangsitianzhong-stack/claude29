@@ -72,12 +72,19 @@ export class Effects {
         for (let i = 0; i < 3; i++) this.add({ x, y: 1, z, vx: (this.rnd() - 0.5), vy: 1 + this.rnd(), vz: (this.rnd() - 0.5), life: 0, max: 2.2, size: 1.1, grow: 1.8, r: 0.25, g: 0.25, b: 0.25, a: 0.7, grav: -0.3 });
       } else if (e.k === "sunk") {
         const x = e.x - h, z = e.z - h;
-        for (let i = 0; i < 14; i++) this.add({ x: x + (this.rnd() - 0.5) * 2, y: 1, z: z + (this.rnd() - 0.5) * 2, vx: (this.rnd() - 0.5) * 3, vy: 1.5 + this.rnd() * 3, vz: (this.rnd() - 0.5) * 3, life: 0, max: 0.6 + this.rnd() * 0.4, size: 1.6, grow: 4, r: 1, g: 0.6, b: 0.2, a: 1, grav: 4 });
+        for (let i = 0; i < 14; i++) this.add({ x: x + (this.rnd() - 0.5) * 2, y: 1, z: z + (this.rnd() - 0.5) * 2, vx: (this.rnd() - 0.5) * 3, vy: 1.5 + this.rnd() * 3, vz: (this.rnd() - 0.5) * 3, life: 0, max: 0.5 + this.rnd() * 0.3, size: 1.0, grow: 2.2, r: 1, g: 0.6, b: 0.2, a: 1, grav: 4 });
         for (let i = 0; i < 10; i++) this.add({ x: x + (this.rnd() - 0.5) * 2, y: 1, z: z + (this.rnd() - 0.5) * 2, vx: (this.rnd() - 0.5), vy: 1 + this.rnd() * 1.5, vz: (this.rnd() - 0.5), life: 0, max: 4 + this.rnd() * 2, size: 1.8, grow: 1.5, r: 0.2, g: 0.2, b: 0.2, a: 0.75, grav: -0.2 });
       } else if (e.k === "baseDown") {
         // 母港の位置は呼び出し側が出す
       }
     }
+  }
+
+  /** 傷ついた艦の煙(体力が少ないほど濃く、火も出る)。見た目だけなので Math.random でよい */
+  smoke(x: number, y: number, z: number, fire: boolean): void {
+    const r = () => Math.random() - 0.5;
+    this.add({ x: x + r() * 0.8, y, z: z + r() * 0.8, vx: r() * 0.4 + 0.3, vy: 0.9 + Math.random() * 0.6, vz: r() * 0.4, life: 0, max: 3 + Math.random() * 2, size: 0.9, grow: 2.2, r: 0.16, g: 0.16, b: 0.17, a: 0.6, grav: -0.05 });
+    if (fire) this.add({ x: x + r() * 0.8, y, z: z + r() * 0.8, vx: r() * 0.3, vy: 1.2, vz: r() * 0.3, life: 0, max: 0.5, size: 0.8, grow: 0.8, r: 1, g: 0.5, b: 0.1, a: 0.9, grav: 0 });
   }
 
   splash(x: number, z: number, y: number, k: number): void {

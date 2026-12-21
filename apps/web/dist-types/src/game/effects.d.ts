@@ -15,6 +15,8 @@ export declare class Effects {
     private add;
     /** sim の 1 刻みで起きたこと */
     onEvents(ev: readonly SimEvent[], seaY: (x: number, z: number) => number): void;
+    /** 傷ついた艦の煙(体力が少ないほど濃く、火も出る)。見た目だけなので Math.random でよい */
+    smoke(x: number, y: number, z: number, fire: boolean): void;
     splash(x: number, z: number, y: number, k: number): void;
     /** 毎フレーム。shells は飛んでいる砲弾(tick 間は alpha で補間)。tickNow は sim の刻み(小数を含む) */
     update(dt: number, shells: readonly Shell[], tickNow: number): void;

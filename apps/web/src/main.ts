@@ -470,6 +470,7 @@ function handleEvents(): void {
   if (!ev.length) return;
   effects.onEvents(ev, () => 0);
   for (const e of ev) {
+    if (e.k === "fire" && e.id >= 0) fleet.onFire(e.id, e.b, clock);
     if (e.k === "sunk") {
       fleet.sink(e, clock);
       selected.delete(e.id);
@@ -532,9 +533,15 @@ function loop(now: number): void {
   sea += (seaGoal - sea) * Math.min(1, dt * 0.8);
   buildWaves(sea, wind, waves);
   rig.update(dt);
-  fleet.draw(world.state.ships, alpha, waves, clock, rig.target);
+  fleet.draw(world.state.ships, alpha, waves, clock, rig.target, camera.position, dt);
   overlay.update(selShips(), fleet.drawn, clock);
   updateControls(now);
+  for (const s of world.state.ships) {
+    const f = s.hp / COMBAT[s.hull].hp;
+    if (f >= 0.55) continue;
+    const p = fleet.drawn.get(s.id);
+    if (p && Math.random() < dt * (f < 0.25 ? 9 : 4)) effects.smoke(p.x, p.y + HULLS[s.hull].len * 0.2, p.z, f < 0.25);
+  }
   effects.update(dt, world.state.shells, world.state.tick + alpha);
   basesView.update(world.state.bases, clock);
   bars.draw(camera, world.state.ships, world.state.bases, fleet.drawn, selected, HALF);

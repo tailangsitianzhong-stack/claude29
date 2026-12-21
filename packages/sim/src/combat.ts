@@ -18,7 +18,7 @@ export interface Shell {
 }
 
 export type SimEvent =
-  | { k: "fire"; x: number; z: number; h: number; hull: string; n: number }
+  | { k: "fire"; id: number; x: number; z: number; h: number; hull: string; n: number; b: number }
   | { k: "hit"; x: number; z: number; id: number; dmg: number }
   | { k: "miss"; x: number; z: number }
   | { k: "sunk"; id: number; x: number; z: number; h: number; hull: string; owner: number }
@@ -43,7 +43,7 @@ export function arcFactor(h: number, b: number): number {
 /** 目標の位置・速度(母港は動かない) */
 interface Tgt { x: number; z: number; vx: number; vz: number }
 
-function shoot(w: World, owner: number, x: number, z: number, h: number, hullName: string, n: number, dmg: number, range: number, t: Tgt): void {
+function shoot(w: World, sid: number, owner: number, x: number, z: number, h: number, hullName: string, n: number, dmg: number, range: number, t: Tgt): void {
   const st = w.state;
   const d = dlen(t.x - x, t.z - z);
   // 先読み: 飛んでいる間に相手が進む分(1 回だけ詰める)
@@ -61,7 +61,7 @@ function shoot(w: World, owner: number, x: number, z: number, h: number, hullNam
       t0: st.tick, t1: st.tick + ft + (i & 1), dmg,
     });
   }
-  w.events.push({ k: "fire", x, z, h, hull: hullName, n });
+  w.events.push({ k: "fire", id: sid, x, z, h, hull: hullName, n, b: datan(t.z - z, t.x - x) });
 }
 
 /** 敵(持ち主が違う艦・母港)で一番近いもの。range 以内 */
@@ -144,7 +144,7 @@ export function combatStep(w: World): void {
     if (tid === null || !tgt) continue;
     const b = datan(tgt.z - s.z, tgt.x - s.x);
     const n = Math.max(1, Math.ceil(cd.guns * arcFactor(s.h, b)));
-    shoot(w, s.owner, s.x, s.z, s.h, s.hull, n, cd.dmg, cd.range, tgt);
+    shoot(w, s.id, s.owner, s.x, s.z, s.h, s.hull, n, cd.dmg, cd.range, tgt);
     s.reload = Math.round(cd.reload * TICK_HZ);
   }
 
@@ -156,7 +156,7 @@ export function combatStep(w: World): void {
     const e = nearestEnemy(w, grid, b.owner, b.x, b.z, BASE.range, false);
     if (!e) continue;
     const o = byId.get(e.id)!;
-    shoot(w, b.owner, b.x, b.z, 0, "base", BASE.guns, BASE.dmg, BASE.range, { x: o.x, z: o.z, vx: dcos(o.h) * o.v, vz: dsin(o.h) * o.v });
+    shoot(w, -1, b.owner, b.x, b.z, 0, "base", BASE.guns, BASE.dmg, BASE.range, { x: o.x, z: o.z, vx: dcos(o.h) * o.v, vz: dsin(o.h) * o.v });
     b.reload = Math.round(BASE.reload * TICK_HZ);
   }
 
