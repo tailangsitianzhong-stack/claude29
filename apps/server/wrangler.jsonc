@@ -1,0 +1,6 @@
+{
+  // 画面を配る Worker。オンライン(R11)で Durable Object を足す
+  "name": "kantai-rts",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01"
+}

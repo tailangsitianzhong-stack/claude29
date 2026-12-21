@@ -1,0 +1,15 @@
+{
+  "name": "claude29",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "workspaces": ["apps/*"],
+  "scripts": {
+    "dev": "npm run dev -w @fleet/web",
+    "build": "npm run build -w @fleet/web",
+    "typecheck": "tsc -b",
+    "test": "echo \"R0: テストなし(sim は R2 から)\"",
+    "deploy": "npm run deploy -w @fleet/server"
+  },
+  "devDependencies": { "typescript": "^5.6.0", "vite": "^6.0.0" }
+}
