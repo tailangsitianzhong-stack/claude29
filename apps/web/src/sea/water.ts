@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { ENV } from "./env";
 import { SKY_CHUNK } from "./glsl";
 import { type Wave } from "./waves";
 
@@ -102,7 +103,7 @@ void main(){
   foam = max(foam, surf * (.6 + .4*smoothstep(0., 6., uSea)));
   col = mix(col, vec3(.93,.97,.98), clamp(foam,0.,1.)*.85);
   // 遠景は地平線の色へ溶かす
-  float fogK = 1. - exp(-pow(dist/420., 1.6));
+  float fogK = 1. - exp(-pow(dist/(420. / (1. + uFogK*14.)), 1.6));
   col = mix(col, HORIZON, clamp(fogK,0.,1.));
   gl_FragColor = vec4(col, 1.);
 }`;
@@ -119,7 +120,7 @@ export class Water {
       defines: { CLOUDS: q.clouds, DETAIL: q.detail },
       uniforms: {
         uW: { value: this.wv }, uA: { value: this.amps }, uCenter: { value: new THREE.Vector2() },
-        uTime: { value: 0 }, uSea: { value: 2 }, uShore: { value: null }, uMapSize: { value: 1 }, uAmpSum: { value: 0 }, uSunDir: { value: sunDir }, uCam: { value: new THREE.Vector3() },
+        uTime: { value: 0 }, uSea: { value: 2 }, uShore: { value: null }, uMapSize: { value: 1 }, uAmpSum: { value: 0 }, uSunDir: { value: sunDir }, uCam: { value: new THREE.Vector3() }, ...ENV,
       },
       vertexShader: `uniform float uTime;\n${VERT}`,
       fragmentShader: `${SKY_CHUNK}\n${FRAG}`,

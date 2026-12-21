@@ -44,6 +44,7 @@ export declare class Hud {
     private formsUntil;
     readonly box: HTMLDivElement;
     private resEl;
+    private wxEl;
     private ctxBtn;
     private ctxFn;
     private sheet;
@@ -53,6 +54,8 @@ export declare class Hud {
     private toggleSheet;
     /** 経済の表示(毎フレーム呼んでよい。変わったときだけ書き換える) */
     setEcon(v: EconView): void;
+    /** 天候の表示(HTML)。変わったときだけ書き換える */
+    setWx(html: string): void;
     /** 状況に応じたボタン(港を建てる・強化)。null で消す */
     setCtx(label: string | null, fn: (() => void) | null, enabled?: boolean): void;
     constructor(act: HudActions, formations: {

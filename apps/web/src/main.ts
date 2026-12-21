@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { COMBAT, COST, DT, ECON, HULL_IDS, HULLS, addShip, baseTargetId, berthsUsed, canAfford, clearAt, createWorld, dlen, hashState, popCap, popUsed, portTargetId, shipsInMine, step, type Command, type Ship, type World } from "@fleet/sim";
+import { COMBAT, COST, DT, ECON, HULL_IDS, HULLS, addShip, baseTargetId, berthsUsed, canAfford, clearAt, createWorld, dlen, hashState, popCap, popUsed, portTargetId, shipsInMine, spottedEnemies, step, sunElevation, timeOfDay, weatherAt, windAt, type Command, type Ship, type World } from "@fleet/sim";
 import { CameraRig, PITCHES } from "./camera";
 import { FleetView, OWNER_COLORS } from "./game/fleet";
 import { Hud, vibrate } from "./hud/hud";
@@ -13,6 +13,8 @@ import { BasesView } from "./game/bases";
 import { Effects } from "./game/effects";
 import { Overlay } from "./game/overlay";
 import { buildTerrain } from "./game/terrain";
+import { ENV } from "./sea/env";
+import { Rain } from "./sea/rain";
 import { Sky } from "./sea/sky";
 import { Water, type WaterQuality } from "./sea/water";
 import { SEA_NAMES, buildWaves } from "./sea/waves";
@@ -129,21 +131,34 @@ const basesView = new BasesView(world.state.bases, HALF);
 const minesView = new MinesView(world.state.mines, HALF);
 const bars = new Bars();
 const sunLight = new THREE.DirectionalLight(0xfff3dc, 1.5);
+const ambient = new THREE.AmbientLight(0xffffff, 1.0);
+const rain = new Rain();
+scene.fog = new THREE.FogExp2(0xa8c8dc, 0.0006);
 sunLight.position.copy(sunDir).multiplyScalar(50);
-scene.add(sky.mesh, water.mesh, terrain.mesh, fleet.group, basesView.group, minesView.group, overlay.group, effects.points, new THREE.AmbientLight(0xffffff, 1.0), sunLight);
+scene.add(sky.mesh, water.mesh, terrain.mesh, fleet.group, basesView.group, minesView.group, overlay.group, effects.points, rain.mesh, ambient, sunLight);
 
-let seaGoal = Number(q.get("sea") ?? 3), sea = seaGoal;
-const wind = THREE.MathUtils.degToRad(Number(q.get("wind") ?? 30));
+// 海況・風・昼夜は sim の天候から(R6)。?sea=3 で手動に固定できる
+let seaManual: number | null = q.has("sea") ? Number(q.get("sea")) : null;
+let seaGoal = seaManual ?? 3, sea = seaGoal;
+let wind = 0.5;
 const waves = buildWaves(sea, wind);
+let spotted = new Set<number>();
+const fowOn = !q.has("nofow");
+const visibleShips = (): Ship[] => (fowOn ? world.state.ships.filter((s) => s.owner === ME || spotted.has(s.id)) : world.state.ships);
 
 let pi = 1;
 buildPanel(
   [
-    { label: "海況", value: () => `${Math.round(seaGoal)} ${SEA_NAMES[Math.round(seaGoal)]}`, onMinus: () => (seaGoal = Math.max(0, seaGoal - 1)), onPlus: () => (seaGoal = Math.min(8, seaGoal + 1)) },
+    { label: "海況", value: () => `${Math.round(seaGoal)} ${SEA_NAMES[Math.round(seaGoal)]}${seaManual === null ? "(自動)" : ""}`, onMinus: () => { seaManual = Math.max(0, seaGoal - 1); }, onPlus: () => { seaManual = Math.min(8, seaGoal + 1); } },
     { label: "画質", value: () => PRESETS[qi]!.name, onMinus: () => setQuality(qi - 1), onPlus: () => setQuality(qi + 1) },
     { label: "角度", value: () => PITCHES[pi]!.name, onMinus: () => setPitch(pi - 1), onPlus: () => setPitch(pi + 1) },
   ],
   [
+    { label: "海況 自動", onClick: () => { seaManual = null; } },
+    { label: "雨", onClick: () => pending.push({ t: "weather", kind: 0, x: rig.target.x + HALF, z: rig.target.z + HALF }) },
+    { label: "霧", onClick: () => pending.push({ t: "weather", kind: 1, x: rig.target.x + HALF, z: rig.target.z + HALF }) },
+    { label: "嵐", onClick: () => pending.push({ t: "weather", kind: 2, x: rig.target.x + HALF, z: rig.target.z + HALF }) },
+    { label: "晴れ", onClick: () => pending.push({ t: "weather", kind: -1, x: 0, z: 0 }) },
     { label: "全軍ランダム", onClick: () => randomOrders([0, 1, 2, 3]) },
     { label: "300隻", onClick: () => { for (let p = 0; p < 4; p++) spawnFleet(world, p, 75 - world.state.ships.filter((s) => s.owner === p).length); fleet.onTick(world.state.ships); } },
     { label: "計測 10秒", onClick: () => startBench() },
@@ -174,7 +189,7 @@ function screenOf(s: Ship): { x: number; y: number } | null {
 }
 function pickShip(px: number, py: number, own = true): Ship | null {
   let best: Ship | null = null, bd = tapPick;
-  for (const s of own ? mine() : world.state.ships.filter((o) => o.owner !== ME)) {
+  for (const s of own ? mine() : visibleShips().filter((o) => o.owner !== ME)) {
     const p = screenOf(s);
     if (!p) continue;
     const d = Math.hypot(p.x - px, p.y - py);
@@ -465,7 +480,7 @@ function updateControls(now: number): void {
   } else hud.setSelection("");
   updateEcon();
   hud.update(clock);
-  minimap.draw(now, world.state.ships, viewQuad(), selected);
+  minimap.draw(now, visibleShips(), viewQuad(), selected, world.state.weather.cells);
 }
 
 function resize(): void {
@@ -569,6 +584,66 @@ function checkEnd(): void {
   document.body.append(d);
 }
 
+// ---- 天候・昼夜の表示(R6): カメラの中心の天候で、空・海・光・霧・雨・稲光を決める ----
+const WX_NAME = (w: { rain: number; fog: number; storm: number }) => (w.storm > 0.35 ? "嵐" : w.fog > 0.35 ? "霧" : w.rain > 0.3 ? "雨" : "晴れ");
+const WX_ICON: Record<string, string> = { 嵐: "⛈", 霧: "🌫", 雨: "🌧", 晴れ: "☀" };
+const wxS = { sea: 3, vis: 1, rain: 0, fog: 0, storm: 0, wind: 0.5 };
+let flash = 0, wxHudT = 0;
+const cDay = { h: new THREE.Color(0.66, 0.8, 0.88), z: new THREE.Color(0.13, 0.36, 0.66) };
+const cDusk = { h: new THREE.Color(0.98, 0.58, 0.4), z: new THREE.Color(0.25, 0.3, 0.5) };
+const cNight = { h: new THREE.Color(0.035, 0.06, 0.11), z: new THREE.Color(0.01, 0.02, 0.05) };
+const cGrayH = new THREE.Color(0.5, 0.54, 0.58), cGrayZ = new THREE.Color(0.28, 0.32, 0.38);
+const tmpC = new THREE.Color();
+function updateWeather(dt: number, alpha: number): void {
+  const sec = (world.state.tick + alpha) / 10;
+  const cx = THREE.MathUtils.clamp(rig.target.x + HALF, 0, N), cz = THREE.MathUtils.clamp(rig.target.z + HALF, 0, N);
+  const w = weatherAt(world, cx, cz);
+  const k = Math.min(1, dt * 1.5);
+  for (const key of ["sea", "vis", "rain", "fog", "storm", "wind"] as const) wxS[key] += (w[key] - wxS[key]) * k;
+  const wd = windAt(world, sec);
+  wind = wd.dir;
+  seaGoal = seaManual ?? wxS.sea;
+  sea += (seaGoal - sea) * Math.min(1, dt * 0.8);
+  // 太陽: 1 日で回る。夜は月明かり程度
+  const elev = sunElevation(sec), tod = timeOfDay(sec);
+  const dayK = THREE.MathUtils.clamp(elev * 3 + 0.5, 0, 1);
+  const duskK = Math.exp(-(((elev - 0.04) / 0.16) ** 2));
+  const az = tod * Math.PI * 2;
+  const e2 = Math.max(0.07, elev);
+  sunDir.set(Math.cos(az) * Math.cos(e2), e2, Math.sin(az) * Math.cos(e2) * 0.8 - 0.3).normalize();
+  const over = THREE.MathUtils.clamp(0.08 + wxS.rain * 0.55 + wxS.storm * 0.6 + wxS.fog * 0.35, 0, 1);
+  // 空の色
+  ENV.uHorizon.value.copy(cNight.h).lerp(cDay.h, dayK).lerp(cDusk.h, duskK * 0.8);
+  ENV.uZenith.value.copy(cNight.z).lerp(cDay.z, dayK).lerp(cDusk.z, duskK * 0.7);
+  ENV.uHorizon.value.lerp(tmpC.copy(cGrayH).multiplyScalar(0.25 + 0.75 * dayK), over * 0.7);
+  ENV.uZenith.value.lerp(tmpC.copy(cGrayZ).multiplyScalar(0.2 + 0.8 * dayK), over * 0.8);
+  // 稲光
+  if (wxS.storm > 0.3 && Math.random() < dt * 0.22 * wxS.storm) flash = 1;
+  flash *= Math.exp(-dt * 7);
+  ENV.uOver.value = over; ENV.uFlash.value = flash > 0.02 ? flash : 0; ENV.uFogK.value = wxS.fog;
+  // 光(昼は強く、夜は青く弱く、曇りで弱める)と霧
+  sunLight.position.copy(sunDir).multiplyScalar(50);
+  sunLight.intensity = (1.5 * dayK * (1 - 0.65 * over) + 0.25 * (1 - dayK)) + flash * 1.5;
+  sunLight.color.setRGB(1, 0.93 - 0.3 * duskK, 0.84 - 0.45 * duskK).lerp(tmpC.setRGB(0.5, 0.6, 1), 1 - dayK);
+  ambient.intensity = 0.32 + 0.68 * dayK * (1 - 0.25 * over) + flash * 0.8;
+  ambient.color.setRGB(1, 1, 1).lerp(tmpC.setRGB(0.55, 0.65, 1), 1 - dayK).lerp(tmpC.setRGB(1, 0.8, 0.7), duskK * 0.4);
+  (scene.fog as THREE.FogExp2).color.copy(ENV.uHorizon.value);
+  (scene.fog as THREE.FogExp2).density = 0.0004 + wxS.fog * 0.024 + wxS.rain * 0.003 + (1 - dayK) * 0.001;
+  rain.update(clock, camera.position, wxS.rain, wd.dir);
+  // 天候の表示(0.5 秒ごと)
+  wxHudT += dt;
+  if (wxHudT > 0.5) {
+    wxHudT = 0;
+    const nowN = WX_NAME(wxS), fut = weatherAt(world, cx, cz, 60), futN = WX_NAME(fut);
+    const yaw = rig.yaw, right = [Math.cos(yaw), -Math.sin(yaw)], up = [-Math.sin(yaw), -Math.cos(yaw)];
+    const wx = Math.cos(wd.dir), wz = Math.sin(wd.dir);
+    const deg = (Math.atan2(-(wx * up[0]! + wz * up[1]!), wx * right[0]! + wz * right[1]!) * 180) / Math.PI;
+    const hh = Math.floor(tod * 24), mm = Math.floor((tod * 24 - hh) * 60);
+    const night = elev < -0.05 ? "夜" : elev < 0.12 ? (tod < 0.5 ? "朝" : "夕") : "昼";
+    hud.setWx(`${WX_ICON[nowN]} ${nowN} ・ 海況${Math.round(sea)} ${SEA_NAMES[Math.round(sea)]}<br>風 <span class="arrow" style="transform:rotate(${deg.toFixed(0)}deg)">➤</span> ${(wd.speed * 30).toFixed(0)}ノット ・ ${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")} ${night}<br>予報 60秒後 ${WX_ICON[futN]} ${futN}${wxS.vis < 0.5 ? " ・ 視界 " + Math.round(wxS.vis * 100) + "%" : ""}`);
+  }
+}
+
 // ---- ループ: sim は 10 Hz の固定刻み、画面は補間して描く ----
 const loadMs = performance.now() - loadT0;
 fleet.onTick(world.state.ships);
@@ -594,18 +669,20 @@ function loop(now: number): void {
     simMs += d; simN++; simMax = Math.max(simMax, d);
     if (bench) bench.sim.push(d);
     fleet.onTick(world.state.ships);
+    if (fowOn) spotted = spottedEnemies(world, ME);
     handleEvents();
     simAcc -= DT; steps++;
   }
   if (steps === 4) simAcc = 0;
   const alpha = simAcc / DT;
-  sea += (seaGoal - sea) * Math.min(1, dt * 0.8);
-  buildWaves(sea, wind, waves);
   rig.update(dt);
-  fleet.draw(world.state.ships, alpha, waves, clock, rig.target, camera.position, dt);
+  updateWeather(dt, alpha);
+  buildWaves(sea, wind, waves);
+  const vis = visibleShips();
+  fleet.draw(vis, alpha, waves, clock, rig.target, camera.position, dt);
   overlay.update(selShips(), fleet.drawn, clock);
   updateControls(now);
-  for (const s of world.state.ships) {
+  for (const s of vis) {
     const f = s.hp / COMBAT[s.hull].hp;
     if (f >= 0.55) continue;
     const p = fleet.drawn.get(s.id);
@@ -614,7 +691,7 @@ function loop(now: number): void {
   effects.update(dt, world.state.shells, world.state.tick + alpha);
   basesView.update(world.state.bases, clock);
   minesView.update(clock);
-  bars.draw(camera, world.state.ships, world.state.bases, fleet.drawn, selected, HALF, world.state.mines, world);
+  bars.draw(camera, vis, world.state.bases, fleet.drawn, selected, HALF, world.state.mines, world);
   water.update(waves, sea, clock, rig.target, camera.position);
   sky.mat.uniforms.uTime!.value = clock;
   sky.mesh.position.copy(camera.position);

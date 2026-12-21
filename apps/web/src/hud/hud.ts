@@ -36,6 +36,8 @@ const CSS = `
 #endcard>div{background:#0b2233;padding:22px 28px;border-radius:14px}
 #endcard h2{margin:0 0 6px;font-size:28px}
 #endcard button{margin-top:10px;height:46px;padding:0 22px;border:0;border-radius:10px;background:#1f6b94;color:#fff;font-size:16px}
+#wx{position:fixed;right:max(8px,env(safe-area-inset-right));top:calc(max(8px,env(safe-area-inset-top)) + 52px);background:#06141fcc;padding:6px 10px;border-radius:12px;font-size:12px;z-index:4;pointer-events:none;text-align:right;line-height:1.5;white-space:nowrap}
+#wx .arrow{display:inline-block;font-size:15px;transition:transform .6s}
 #res{position:fixed;left:max(8px,env(safe-area-inset-left));top:max(8px,env(safe-area-inset-top));background:#06141fcc;padding:6px 10px;border-radius:12px;font-size:13px;z-index:4;pointer-events:none;white-space:nowrap;font-variant-numeric:tabular-nums}
 #res b{font-weight:600}
 #ctx{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(72px + env(safe-area-inset-bottom));height:46px;padding:0 16px;border:0;border-radius:23px;background:#c79a12;color:#1b1300;font-size:15px;font-weight:700;z-index:5;display:none;touch-action:manipulation;box-shadow:0 2px 10px #0008}
@@ -70,6 +72,7 @@ export class Hud {
   private formsUntil = 0;
   readonly box: HTMLDivElement;
   private resEl!: HTMLDivElement;
+  private wxEl!: HTMLDivElement;
   private ctxBtn!: HTMLButtonElement;
   private ctxFn: (() => void) | null = null;
   private sheet!: HTMLDivElement;
@@ -111,6 +114,9 @@ export class Hud {
     this.sheet.append(q);
   }
 
+  /** 天候の表示(HTML)。変わったときだけ書き換える */
+  setWx(html: string): void { if (this.wxEl.innerHTML !== html) this.wxEl.innerHTML = html; }
+
   /** 状況に応じたボタン(港を建てる・強化)。null で消す */
   setCtx(label: string | null, fn: (() => void) | null, enabled = true): void {
     this.ctxFn = fn;
@@ -151,13 +157,14 @@ export class Hud {
     gear.onclick = () => document.getElementById("panel")?.classList.toggle("open");
     stop(gear);
     this.resEl = document.createElement("div"); this.resEl.id = "res";
+    this.wxEl = document.createElement("div"); this.wxEl.id = "wx";
     this.ctxBtn = document.createElement("button"); this.ctxBtn.id = "ctx";
     this.ctxBtn.onclick = () => this.ctxFn?.();
     stop(this.ctxBtn);
     this.sheet = document.createElement("div"); this.sheet.id = "sheet";
     stop(this.sheet);
     this.act = act;
-    document.body.append(this.resEl, this.ctxBtn, this.sheet, bar, this.forms, this.selchip, this.toastEl, this.box, gear);
+    document.body.append(this.resEl, this.wxEl, this.ctxBtn, this.sheet, bar, this.forms, this.selchip, this.toastEl, this.box, gear);
   }
 
   setDeploying(on: boolean): void { this.deployBtn.classList.toggle("on", on); }

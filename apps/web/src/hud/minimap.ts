@@ -40,7 +40,7 @@ export class Minimap {
   }
 
   /** view: 画面の四隅が指す海の位置(世界座標)。selected: 選んでいる艦(白く縁取る) */
-  draw(now: number, ships: readonly Ship[], view: { x: number; z: number }[], selected: ReadonlySet<number>): void {
+  draw(now: number, ships: readonly Ship[], view: { x: number; z: number }[], selected: ReadonlySet<number>, cells: readonly { kind: number; x: number; z: number; r: number; s: number; age: number; life: number }[] = []): void {
     if (now - this.last < 100) return;
     this.last = now;
     const px = Math.round(this.el.clientWidth * Math.min(2, window.devicePixelRatio || 1));
@@ -49,6 +49,17 @@ export class Minimap {
     const c = this.ctx, k = px / this.N;
     c.imageSmoothingEnabled = true;
     c.drawImage(this.terrain, 0, 0, px, px);
+    // 天候: 雨(青)・霧(白)・嵐(紫)の円。強さに応じて濃く
+    const CC = ["120,170,255", "235,240,245", "170,110,230"];
+    for (const ce of cells) {
+      const env = Math.sin(Math.PI * Math.min(1, ce.age / ce.life));
+      c.fillStyle = `rgba(${CC[ce.kind]},${(0.12 + 0.3 * env * ce.s).toFixed(2)})`;
+      for (const ox of [-this.N, 0, this.N]) for (const oz of [-this.N, 0, this.N]) {
+        const cx = ce.x + ox, cz = ce.z + oz;
+        if (cx + ce.r < 0 || cz + ce.r < 0 || cx - ce.r > this.N || cz - ce.r > this.N) continue;
+        c.beginPath(); c.arc(cx * k, cz * k, ce.r * k, 0, 6.283); c.fill();
+      }
+    }
     for (const mn of this.mines) {
       if (mn.stock <= 0) continue;
       c.fillStyle = mn.portOwner >= 0 ? (this.colors[mn.portOwner] ?? "#fff") : mn.kind === "gold" ? "#f2c14e" : mn.kind === "iron" ? "#b9cbdc" : "#dfb8ff";

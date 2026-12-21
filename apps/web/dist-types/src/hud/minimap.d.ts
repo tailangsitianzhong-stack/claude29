@@ -17,5 +17,13 @@ export declare class Minimap {
     draw(now: number, ships: readonly Ship[], view: {
         x: number;
         z: number;
-    }[], selected: ReadonlySet<number>): void;
+    }[], selected: ReadonlySet<number>, cells?: readonly {
+        kind: number;
+        x: number;
+        z: number;
+        r: number;
+        s: number;
+        age: number;
+        life: number;
+    }[]): void;
 }
