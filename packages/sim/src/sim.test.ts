@@ -6,7 +6,7 @@ import { datan2, dcos, dsin, wrapAngle } from "./dmath";
 import { clearAt, LAND } from "./map";
 import { findPath, lineClear, passable } from "./path";
 import { makeRng, rnd } from "./rng";
-import { addShip, createWorld, hashState, step, TICK_HZ, type Command, type World } from "./world";
+import { addShip, createWorld, hashState, hullViolation, step, TICK_HZ, type Command, type World } from "./world";
 
 describe("決定論の数学", () => {
   it("dsin / dcos / datan2 は Math とほぼ同じ", () => {
@@ -117,7 +117,7 @@ describe("世界", () => {
     const { w } = randomBattle(9, 1500);
     for (const s of w.state.ships) {
       const h = HULLS[s.hull];
-      expect(clearAt(w.map, s.x, s.z, h.beam * 0.5, h.deep), `ship ${s.id} ${s.hull} at ${s.x.toFixed(1)},${s.z.toFixed(1)}`).toBe(true);
+      expect(hullViolation(w.map, s), `ship ${s.id} ${s.hull} at ${s.x.toFixed(1)},${s.z.toFixed(1)}`).toBe(0);
       expect(s.v).toBeLessThanOrEqual(h.vmax + 1e-9);
       expect(w.map.cells[Math.floor(s.z) * w.map.size + Math.floor(s.x)]).not.toBe(LAND);
     }
@@ -171,4 +171,38 @@ describe("世界", () => {
     step(w, [{ t: "move", player: 1, ids: [s.id], x: b.x + 30, z: b.z }]);
     expect(s.goal).toBeNull();
   });
+});
+
+describe("密集(R2.1)", () => {
+  // 4 人 × 75 隻を、陸のすぐそばの同じ点へ向かわせ続ける。船体のどこも陸(深い艦は浅瀬も)に入らない
+  for (const seed of [1, 3, 5]) {
+    it(`岸のそばへ全艦が殺到しても、船体が陸に入らない(seed ${seed})`, () => {
+      const w = createWorld(seed);
+      const m = w.map;
+      m.bases.forEach((b, p) => {
+        for (let i = 0; i < 75; i++) {
+          const a = (i / 75) * 6.283, rr = 4 + (i % 15) * 1.6;
+          addShip(w, p, HULL_IDS[i % 4]!, b.x + Math.cos(a) * rr * 0.9 + 8, b.z + Math.sin(a) * rr * 0.9 + 8, a);
+        }
+      });
+      w.state.ships = w.state.ships.filter((s) => clearAt(m, s.x, s.z, HULLS[s.hull].beam * 0.5, HULLS[s.hull].deep));
+      const spots: { x: number; z: number }[] = [];
+      for (let z = 20; z < m.size / 2 && spots.length < 4; z += 11)
+        for (let x = 20; x < m.size / 2 && spots.length < 4; x++) if (m.cells[z * m.size + x] === LAND) { spots.push({ x: x - 0.5, z: z + 0.5 }); break; }
+      expect(spots.length).toBeGreaterThan(1);
+      let bad = 0, first = "";
+      for (let t = 0; t < 90 * TICK_HZ; t++) {
+        const cmds: Command[] = [];
+        if (t % (20 * TICK_HZ) === 0) {
+          const sp = spots[(t / (20 * TICK_HZ)) % spots.length]!;
+          for (let p = 0; p < 4; p++) cmds.push({ t: "move", player: p, ids: w.state.ships.filter((s) => s.owner === p).map((s) => s.id), x: sp.x, z: sp.z });
+        }
+        step(w, cmds);
+        // 置いた直後の数刻みは、置き場所の調整(押し戻し)に使う
+        if (t < 5) continue;
+        for (const s of w.state.ships) if (hullViolation(m, s) > 0) { bad++; if (!first) first = `t=${t} ship ${s.id} ${s.hull} (${s.x.toFixed(1)}, ${s.z.toFixed(1)})`; }
+      }
+      expect(bad, first).toBe(0);
+    }, 60000);
+  }
 });

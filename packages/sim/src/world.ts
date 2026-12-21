@@ -6,7 +6,7 @@
  */
 import { HULLS, STEERAGE, type HullId } from "./classes";
 import { clamp, datan2, dcos, dlen, dsin, wrapAngle } from "./dmath";
-import { clearAt, generateTestMap, type MapData } from "./map";
+import { clearAt, generateTestMap, LAND, sampleDist, SHOAL, type MapData } from "./map";
 
 function landDist(m: MapData, x: number, z: number, deep: boolean): number {
   const cx = Math.floor(x), cz = Math.floor(z);
@@ -23,6 +23,9 @@ export const DT = 1 / TICK_HZ;
 export const PATHS_PER_TICK = 4;
 /** 到着とみなす距離(u) */
 export const ARRIVE_R = 0.6;
+/** 押し合いで 1 刻みに動く量の上限(u)と、岸から戻す 1 回の量 */
+const MAX_PUSH = 0.12;
+const EJECT_STEPS = [0.2, 0.5, 1, 1.5];
 
 export interface Ship {
   id: number;
@@ -59,6 +62,36 @@ export type Command =
   | { t: "move"; player: number; ids: number[]; x: number; z: number; h?: number | null }
   | { t: "stop"; player: number; ids: number[] }
   | { t: "spawn"; player: number; hull: HullId; x: number; z: number; h: number };
+
+/** 止まっている艦の位置(4 u の格子)。行き先が混んでいるとき、後から来た艦が手前で止まるために使う */
+const idleGrid = new Map<number, Ship[]>();
+const IDLE_CELL = 4;
+function buildIdleGrid(ships: readonly Ship[]): void {
+  idleGrid.clear();
+  for (const s of ships) {
+    if (s.goal || s.v > 0.2) continue;
+    const k = Math.floor(s.x / IDLE_CELL) * 4096 + Math.floor(s.z / IDLE_CELL);
+    const a = idleGrid.get(k);
+    if (a) a.push(s); else idleGrid.set(k, [s]);
+  }
+}
+/** 行き先 (gx, gz) へ向かう s の前に、行き先に近い止まった艦が重なっているか */
+function goalCrowded(s: Ship, gx: number, gz: number): boolean {
+  const ra = HULLS[s.hull].len * 0.42;
+  const dSelf = dlen(gx - s.x, gz - s.z);
+  const cx = Math.floor(s.x / IDLE_CELL), cz = Math.floor(s.z / IDLE_CELL);
+  for (let ox = -1; ox <= 1; ox++)
+    for (let oz = -1; oz <= 1; oz++) {
+      const list = idleGrid.get((cx + ox) * 4096 + cz + oz);
+      if (!list) continue;
+      for (const o of list) {
+        if (o === s) continue;
+        const touch = ra + HULLS[o.hull].len * 0.42 + 0.3;
+        if (dlen(o.x - s.x, o.z - s.z) < touch && dlen(gx - o.x, gz - o.z) < dSelf) return true;
+      }
+    }
+  return false;
+}
 
 export interface World {
   map: MapData;
@@ -200,7 +233,9 @@ function steer(w: World, s: Ship): void {
     if (s.pi === last) {
       // 止まれる速さ: v² = 2 a d
       vt = Math.min(vt, Math.sqrt(2 * hd.decel * Math.max(0, d - ARRIVE_R * 0.5)));
-      const arrived = d < ARRIVE_R || (onLine && along > -ARRIVE_R && Math.abs(cross) < 1.2);
+      // 行き先が混んでいて、すぐ前に止まった艦が重なっているなら、そこで着いたことにする(押し合いを減らす)
+      const crowded = s.v < hd.vmax * 0.5 && goalCrowded(s, g.x, g.z);
+      const arrived = d < ARRIVE_R || crowded || (onLine && along > -ARRIVE_R && Math.abs(cross) < 1.2);
       if (arrived) {
         if (g.h !== null && Math.abs(wrapAngle(g.h - s.h)) > 0.03) s.pivot = g.h;
         s.goal = null; s.path = []; vt = 0; want = s.h;
@@ -232,6 +267,33 @@ function steer(w: World, s: Ship): void {
   s.v = clamp(s.v + clamp(vt - s.v, -hd.decel * DT, hd.accel * DT), 0, hd.vmax);
 }
 
+/**
+ * 船体の判定点(艦首・中央・艦尾 × 中心線と両舷)が、見た目の岸より陸に入っている深さ(u)。0 = 入っていない。
+ * 見た目の岸は陸マスより約 0.5 u 海側へ張り出すので、判定点は陸から LAND_MARGIN 以上離す。深い艦は浅瀬(マス)にも入らない。
+ */
+export const LAND_MARGIN = 0.35;
+const SHOAL_MARGIN = 0.1;
+export function hullViolation(m: MapData, s: { x: number; z: number; h: number; hull: HullId }): number {
+  const hd = HULLS[s.hull];
+  const c = dcos(s.h), sn = dsin(s.h);
+  let worst = 0;
+  for (let a = -1; a <= 1; a++) {
+    const along = a * hd.len * 0.45;
+    for (let b = -1; b <= 1; b++) {
+      const side = b * hd.beam * 0.5;
+      const x = s.x + c * along - sn * side, z = s.z + sn * along + c * side;
+      if (x < 0 || z < 0 || x >= m.size || z >= m.size) { worst = Math.max(worst, 1); continue; }
+      worst = Math.max(worst, LAND_MARGIN - sampleDist(m, m.distLand, x, z));
+      if (hd.deep) worst = Math.max(worst, SHOAL_MARGIN - sampleDist(m, m.distShoal, x, z));
+      // 補間では 1 マスだけの島や浅瀬の中を捉えきれないので、いるマス自体も調べる
+      const t = m.cells[Math.floor(z) * m.size + Math.floor(x)]!;
+      if (t === LAND || (hd.deep && t === SHOAL)) worst = Math.max(worst, LAND_MARGIN + 0.2);
+    }
+  }
+  // 0.02 u 未満は誤差として許す(補間の継ぎ目で止まり続けないように)
+  return worst > 0.02 ? worst : 0;
+}
+
 /** 艦首から dist 先までに、船体の半分の幅が収まるか */
 function bowClear(m: MapData, s: Ship, dist: number): boolean {
   const hd = HULLS[s.hull];
@@ -240,11 +302,11 @@ function bowClear(m: MapData, s: Ship, dist: number): boolean {
 
 function advance(w: World, s: Ship): void {
   if (s.v <= 0) return;
-  const hd = HULLS[s.hull];
   const nx = s.x + dcos(s.h) * s.v * DT, nz = s.z + dsin(s.h) * s.v * DT;
-  // 船体の半分の幅は陸に入らない。艦首の先も見る
-  const bx = nx + dcos(s.h) * hd.len * 0.4, bz = nz + dsin(s.h) * hd.len * 0.4;
-  if (clearAt(w.map, nx, nz, hd.beam * 0.5, hd.deep) && clearAt(w.map, bx, bz, hd.beam * 0.3, hd.deep)) {
+  // 船体全体(艦首・艦尾・両舷)が見た目の岸に入らない位置へだけ進む。すでに入っているときは、悪くならない動きだけ許す
+  const cur = hullViolation(w.map, s);
+  const nxt = hullViolation(w.map, { x: nx, z: nz, h: s.h, hull: s.hull });
+  if (nxt <= Math.max(0, cur - 1e-9) || nxt === 0) {
     s.x = nx; s.z = nz;
     return;
   }
@@ -297,19 +359,45 @@ function separate(w: World): void {
       }
   }
   ships.forEach((s, i) => {
-    const px = push[2 * i]!, pz = push[2 * i + 1]!;
+    let px = push[2 * i]!, pz = push[2 * i + 1]!;
     if (!px && !pz) return;
-    const hd = HULLS[s.hull];
-    const nx = s.x + px, nz = s.z + pz;
-    // 岸へ押し込まない: 経路で空ける距離(navR)より陸に近づく押し方はしない(すでに近いなら、遠ざかる向きだけ)
-    const before = landDist(w.map, s.x, s.z, hd.deep), after = landDist(w.map, nx, nz, hd.deep);
-    if (after >= Math.min(hd.navR, before) && clearAt(w.map, nx, nz, hd.beam * 0.5, hd.deep)) { s.x = nx; s.z = nz; }
+    // 1 刻みに押される量の上限
+    const len = dlen(px, pz);
+    if (len > MAX_PUSH) { px *= MAX_PUSH / len; pz *= MAX_PUSH / len; }
+    // 岸を悪くする押し方はしない(押されない側になる)。成分ごとに試して、通るほうだけ使う
+    const cur = hullViolation(w.map, s);
+    for (const [ax, az] of [[px, pz], [px, 0], [0, pz]] as const) {
+      if (!ax && !az) continue;
+      if (hullViolation(w.map, { x: s.x + ax, z: s.z + az, h: s.h, hull: s.hull }) <= cur) { s.x += ax; s.z += az; break; }
+    }
   });
+}
+
+/** 押し合いのあとの最終防壁: 岸に入った艦を、岸から遠ざかる向きへ戻す(押し合いより必ず優先) */
+const EJECT_DIRS: readonly (readonly [number, number])[] = [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7071067811865476, 0.7071067811865476], [-0.7071067811865476, 0.7071067811865476], [0.7071067811865476, -0.7071067811865476], [-0.7071067811865476, -0.7071067811865476]];
+function eject(w: World): void {
+  for (const s of w.state.ships) {
+    let v = hullViolation(w.map, s);
+    if (v <= 0) continue;
+    // 違反の大きさはマス単位で変わるので、小さい歩幅で変わらなければ大きい歩幅(最大 1.5 u)で試す
+    for (const step of EJECT_STEPS) {
+      if (v <= 0) break;
+      let best = v, bx = 0, bz = 0;
+      for (const [dx, dz] of EJECT_DIRS) {
+        const nv = hullViolation(w.map, { x: s.x + dx * step, z: s.z + dz * step, h: s.h, hull: s.hull });
+        if (nv < best - 1e-9) { best = nv; bx = dx; bz = dz; }
+      }
+      if (!bx && !bz) continue;
+      s.x += bx * step; s.z += bz * step; v = best;
+      s.v = Math.min(s.v, 0.3);
+    }
+  }
 }
 
 /** 1 刻み進める。cmds はこの刻みに効く命令(並び順も結果に効くので、全員で同じ順にする) */
 export function step(w: World, cmds: readonly Command[] = []): void {
   for (const c of cmds) applyCommand(w, c);
+  buildIdleGrid(w.state.ships);
   let budget = PATHS_PER_TICK;
   for (const s of w.state.ships) {
     if (s.needPath && budget > 0) { planPath(w, s); budget--; }
@@ -317,6 +405,7 @@ export function step(w: World, cmds: readonly Command[] = []): void {
   for (const s of w.state.ships) steer(w, s);
   for (const s of w.state.ships) advance(w, s);
   separate(w);
+  eject(w);
   w.state.tick++;
 }
 

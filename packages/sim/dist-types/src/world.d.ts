@@ -82,6 +82,17 @@ export declare function groupTargets(ships: Ship[], x: number, z: number): {
     x: number;
     z: number;
 }[];
+/**
+ * 船体の判定点(艦首・中央・艦尾 × 中心線と両舷)が、見た目の岸より陸に入っている深さ(u)。0 = 入っていない。
+ * 見た目の岸は陸マスより約 0.5 u 海側へ張り出すので、判定点は陸から LAND_MARGIN 以上離す。深い艦は浅瀬(マス)にも入らない。
+ */
+export declare const LAND_MARGIN = 0.35;
+export declare function hullViolation(m: MapData, s: {
+    x: number;
+    z: number;
+    h: number;
+    hull: HullId;
+}): number;
 /** 1 刻み進める。cmds はこの刻みに効く命令(並び順も結果に効くので、全員で同じ順にする) */
 export declare function step(w: World, cmds?: readonly Command[]): void;
 /** 状態のハッシュ(FNV-1a、数値はビット列で)。オンラインで全員の一致を確かめる(R11) */

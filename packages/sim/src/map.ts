@@ -23,6 +23,17 @@ export function cellAt(m: MapData, x: number, z: number): number {
   return m.cells[cz * m.size + cx]!;
 }
 
+/** 距離の場を、マスの中心の値から双一次で補間した値(マスの境目でも連続。外は 0) */
+export function sampleDist(m: MapData, field: Float32Array, x: number, z: number): number {
+  const N = m.size;
+  const fx = x - 0.5, fz = z - 0.5;
+  const x0 = Math.floor(fx), z0 = Math.floor(fz);
+  const tx = fx - x0, tz = fz - z0;
+  const g = (cx: number, cz: number) => (cx < 0 || cz < 0 || cx >= N || cz >= N ? 0 : field[cz * N + cx]!);
+  const a = g(x0, z0), b = g(x0 + 1, z0), c = g(x0, z0 + 1), d = g(x0 + 1, z0 + 1);
+  return a * (1 - tx) * (1 - tz) + b * tx * (1 - tz) + c * (1 - tx) * tz + d * tx * tz;
+}
+
 /** (x, z) の地点で、半径 r の艦が浮かべるか(deep = 浅瀬に入れない) */
 export function clearAt(m: MapData, x: number, z: number, r: number, deep: boolean): boolean {
   const cx = Math.floor(x), cz = Math.floor(z);

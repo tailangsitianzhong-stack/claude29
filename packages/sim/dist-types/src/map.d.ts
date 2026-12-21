@@ -11,6 +11,8 @@ export interface MapData {
     }[];
 }
 export declare function cellAt(m: MapData, x: number, z: number): number;
+/** 距離の場を、マスの中心の値から双一次で補間した値(マスの境目でも連続。外は 0) */
+export declare function sampleDist(m: MapData, field: Float32Array, x: number, z: number): number;
 /** (x, z) の地点で、半径 r の艦が浮かべるか(deep = 浅瀬に入れない) */
 export declare function clearAt(m: MapData, x: number, z: number, r: number, deep: boolean): boolean;
 export declare function finishMap(size: number, cells: Uint8Array, bases: {

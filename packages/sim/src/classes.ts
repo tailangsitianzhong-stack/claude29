@@ -22,10 +22,10 @@ export interface HullDef {
 }
 
 export const HULLS: Readonly<Record<HullId, HullDef>> = {
-  patrol: { id: "patrol", len: 2, beam: 0.45, vmax: 3.2, accel: 0.8, decel: 1.0, turnR: 3, navR: 0.9, deep: false },
-  destroyer: { id: "destroyer", len: 3, beam: 0.6, vmax: 2.8, accel: 0.6, decel: 0.8, turnR: 5, navR: 1.2, deep: false },
-  cruiser: { id: "cruiser", len: 4, beam: 0.8, vmax: 2.4, accel: 0.4, decel: 0.6, turnR: 7, navR: 1.5, deep: true },
-  battleship: { id: "battleship", len: 5.5, beam: 1.1, vmax: 2.0, accel: 0.25, decel: 0.4, turnR: 9, navR: 1.9, deep: true },
+  patrol: { id: "patrol", len: 2, beam: 0.45, vmax: 3.2, accel: 0.8, decel: 1.0, turnR: 3, navR: 1.1, deep: false },
+  destroyer: { id: "destroyer", len: 3, beam: 0.6, vmax: 2.8, accel: 0.6, decel: 0.8, turnR: 5, navR: 1.4, deep: false },
+  cruiser: { id: "cruiser", len: 4, beam: 0.8, vmax: 2.4, accel: 0.4, decel: 0.6, turnR: 7, navR: 1.9, deep: true },
+  battleship: { id: "battleship", len: 5.5, beam: 1.1, vmax: 2.0, accel: 0.25, decel: 0.4, turnR: 9, navR: 2.4, deep: true },
 };
 
 export const HULL_IDS = Object.keys(HULLS) as HullId[];
