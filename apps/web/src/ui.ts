@@ -42,3 +42,33 @@ export function buildPanel(items: PanelItem[], actions: PanelAction[] = []): voi
   document.body.append(root);
   setInterval(() => spans.forEach((f) => f()), 500);
 }
+
+/** 結果の表示(大きく出して、コピーできる)。コピーが禁止されている環境でも、文字を選んで取れる */
+export function showReport(title: string, text: string): void {
+  document.getElementById("report")?.remove();
+  const css = document.getElementById("report-css") ?? Object.assign(document.createElement("style"), { id: "report-css" });
+  css.textContent = `
+  #report{position:fixed;inset:0;background:#000b;z-index:10;display:flex;align-items:center;justify-content:center;padding:max(10px,env(safe-area-inset-top)) max(10px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left))}
+  #report .box{background:#0b2233;color:#e6f4fa;border-radius:12px;padding:12px;width:min(640px,100%);max-height:100%;display:flex;flex-direction:column;gap:8px}
+  #report h3{margin:0;font-size:15px}
+  #report textarea{flex:1;min-height:150px;background:#06141f;color:#cfe9f4;border:1px solid #245;border-radius:8px;font:12px/1.5 ui-monospace,Menlo,monospace;padding:8px;resize:none;-webkit-user-select:text;user-select:text}
+  #report .row{display:flex;gap:8px;justify-content:flex-end}
+  #report button{height:40px;min-width:96px;border:0;border-radius:8px;background:#1f6b94;color:#fff;font-size:14px;touch-action:manipulation}`;
+  document.head.append(css);
+  const root = document.createElement("div");
+  root.id = "report";
+  const box = document.createElement("div"); box.className = "box";
+  const h = document.createElement("h3"); h.textContent = title;
+  const ta = document.createElement("textarea"); ta.value = text; ta.readOnly = true;
+  const row = document.createElement("div"); row.className = "row";
+  const copy = document.createElement("button"); copy.textContent = "コピー";
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(text); copy.textContent = "コピーしました"; }
+    catch { ta.focus(); ta.select(); copy.textContent = "選択しました(長押しでコピー)"; }
+  };
+  const close = document.createElement("button"); close.textContent = "閉じる"; close.onclick = () => root.remove();
+  row.append(copy, close);
+  box.append(h, ta, row); root.append(box);
+  for (const ev of ["pointerdown", "pointermove", "touchstart"]) root.addEventListener(ev, (e) => e.stopPropagation());
+  document.body.append(root);
+}

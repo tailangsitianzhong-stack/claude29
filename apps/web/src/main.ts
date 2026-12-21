@@ -7,7 +7,7 @@ import { buildTerrain } from "./game/terrain";
 import { Sky } from "./sea/sky";
 import { Water, type WaterQuality } from "./sea/water";
 import { SEA_NAMES, buildWaves } from "./sea/waves";
-import { buildPanel } from "./ui";
+import { buildPanel, showReport } from "./ui";
 
 // R2: sim の土台を画面に出す(島・艦・タップで選んでタップで移動)。本格的な操作は R3。docs/r2-sim.md
 const q = new URLSearchParams(location.search);
@@ -16,6 +16,7 @@ const canvas = document.getElementById("c") as HTMLCanvasElement;
 document.getElementById("ver")!.textContent = `艦隊RTS ${__BUILD__}`;
 const dbgEl = document.getElementById("debug")!;
 
+const loadT0 = performance.now();
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
 
 interface Preset extends WaterQuality { name: string; dpr: number }
@@ -99,6 +100,7 @@ buildPanel(
     { label: "解除", onClick: () => { selected.clear(); } },
     { label: "全軍ランダム", onClick: () => randomOrders([0, 1, 2, 3]) },
     { label: "300隻", onClick: () => { for (let p = 0; p < 4; p++) spawnFleet(world, p, 75 - world.state.ships.filter((s) => s.owner === p).length); fleet.onTick(world.state.ships); } },
+    { label: "計測 10秒", onClick: () => startBench() },
     { label: "母港へ", onClick: () => { rig.target.set(b0.x - HALF + 14, 0, b0.z - HALF + 14); } },
   ],
 );
@@ -173,15 +175,56 @@ canvas.addEventListener("webglcontextrestored", () => { lost = false; resize(); 
 for (const ev of ["gesturestart", "gesturechange", "contextmenu"]) document.addEventListener(ev, (e) => e.preventDefault());
 document.addEventListener("touchmove", (e) => e.preventDefault(), { passive: false });
 
+
+// ---- 計測(10 秒): 300 隻を動かして、フレーム時間とシミュレーションの時間を計る ----
+interface Bench { t0: number; frames: number[]; sim: number[]; calls: number; tris: number; start: string; ships: number }
+let bench: Bench | null = null;
+const settings = () => `画質 ${PRESETS[qi]!.name} / 解像度倍率 ${dpr.toFixed(2)} / ${canvas.width}x${canvas.height}`;
+function startBench(): void {
+  for (let p = 0; p < 4; p++) spawnFleet(world, p, 75 - world.state.ships.filter((s) => s.owner === p).length);
+  fleet.onTick(world.state.ships);
+  randomOrders([0, 1, 2, 3]);
+  bench = { t0: performance.now(), frames: [], sim: [], calls: 0, tris: 0, start: settings(), ships: world.state.ships.length };
+}
+const pct = (a: number[], p: number) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.min(s.length - 1, Math.floor(s.length * p))]! : 0; };
+function finishBench(b: Bench): void {
+  const sec = (performance.now() - b.t0) / 1000;
+  const avg = (a: number[]) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
+  const gl = renderer.getContext();
+  const ext = gl.getExtension("WEBGL_debug_renderer_info");
+  const gpu = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : "不明";
+  const nav = navigator as Navigator & { deviceMemory?: number };
+  const slow = b.frames.filter((f) => f > 50).length;
+  const text = [
+    `艦隊RTS 計測 ${__BUILD__}`,
+    `艦 ${b.ships} 隻(全軍が移動中)/ ${sec.toFixed(1)} 秒 / ${b.frames.length} フレーム`,
+    `fps 平均 ${(b.frames.length / sec).toFixed(1)}`,
+    `フレーム時間 中央 ${pct(b.frames, 0.5).toFixed(1)} ms / 95% ${pct(b.frames, 0.95).toFixed(1)} ms / 最大 ${Math.max(...b.frames).toFixed(1)} ms`,
+    `50ms を超えたフレーム ${slow}(${((slow / Math.max(1, b.frames.length)) * 100).toFixed(1)}%)`,
+    `sim 1 刻み 平均 ${avg(b.sim).toFixed(2)} ms / 95% ${pct(b.sim, 0.95).toFixed(2)} ms / 最大 ${Math.max(0, ...b.sim).toFixed(1)} ms(上限 100 ms)`,
+    `描画命令 ${b.calls} / 三角形 ${b.tris}`,
+    `設定 開始 ${b.start}`,
+    `設定 終了 ${settings()}`,
+    `起動(地形・初期化) ${loadMs.toFixed(0)} ms`,
+    `GPU ${gpu}`,
+    `端末 ${nav.hardwareConcurrency ?? "?"} コア / メモリ ${nav.deviceMemory ?? "?"} GB / 画面 ${screen.width}x${screen.height} x${(window.devicePixelRatio || 1).toFixed(2)}`,
+    `UA ${navigator.userAgent}`,
+  ].join("\n");
+  showReport("計測の結果", text);
+}
+
 // ---- ループ: sim は 10 Hz の固定刻み、画面は補間して描く ----
+const loadMs = performance.now() - loadT0;
 fleet.onTick(world.state.ships);
 let frames = 0, acc = 0, fps = 0, ms = 0, lastAdapt = 0, prev = performance.now(), clock = 0, simAcc = 0;
 let simMs = 0, simN = 0, simMax = 0, nextAi = 10;
 function loop(now: number): void {
   requestAnimationFrame(loop);
-  const dt = Math.min(0.1, (now - prev) / 1000);
+  const rawMs = now - prev;
+  const dt = Math.min(0.1, rawMs / 1000);
   prev = now;
   if (lost) return;
+  if (bench) bench.frames.push(rawMs);
   clock += dt;
   simAcc += dt;
   let steps = 0;
@@ -191,6 +234,7 @@ function loop(now: number): void {
     step(world, pending.splice(0));
     const d = performance.now() - a;
     simMs += d; simN++; simMax = Math.max(simMax, d);
+    if (bench) bench.sim.push(d);
     fleet.onTick(world.state.ships);
     simAcc -= DT; steps++;
   }
@@ -205,6 +249,10 @@ function loop(now: number): void {
   sky.mat.uniforms.uTime!.value = clock;
   sky.mesh.position.copy(camera.position);
   renderer.render(scene, camera);
+  if (bench) {
+    bench.calls = renderer.info.render.calls; bench.tris = renderer.info.render.triangles;
+    if (performance.now() - bench.t0 > 10000) { const b = bench; bench = null; finishBench(b); }
+  }
   frames++; acc += dt; ms += dt * 1000;
   if (acc >= 1) {
     fps = frames / acc; ms = ms / frames; frames = 0; acc = 0;

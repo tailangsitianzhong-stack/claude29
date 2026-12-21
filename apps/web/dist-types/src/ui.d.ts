@@ -10,3 +10,5 @@ export interface PanelAction {
     onClick: () => void;
 }
 export declare function buildPanel(items: PanelItem[], actions?: PanelAction[]): void;
+/** 結果の表示(大きく出して、コピーできる)。コピーが禁止されている環境でも、文字を選んで取れる */
+export declare function showReport(title: string, text: string): void;
