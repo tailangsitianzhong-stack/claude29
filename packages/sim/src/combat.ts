@@ -8,6 +8,7 @@ import { BASE, COMBAT, ECON, HULLS, SHELL_SPEED, SPREAD } from "./classes";
 import type { Mine } from "./economy";
 import { dcos, dlen, dsin, wrapAngle } from "./dmath";
 import { rnd } from "./rng";
+import { SIGHT, SIZE_K, weatherAt } from "./weather";
 import { TICK_HZ, type Base, type Ship, type World } from "./world";
 
 export interface Shell {
@@ -47,7 +48,7 @@ export function arcFactor(h: number, b: number): number {
 /** 目標の位置・速度(母港は動かない) */
 interface Tgt { x: number; z: number; vx: number; vz: number }
 
-function shoot(w: World, sid: number, owner: number, x: number, z: number, h: number, hullName: string, n: number, dmg: number, range: number, t: Tgt): void {
+function shoot(w: World, sid: number, owner: number, x: number, z: number, h: number, hullName: string, n: number, dmg: number, range: number, t: Tgt, spreadMul = 1): void {
   const st = w.state;
   const d = dlen(t.x - x, t.z - z);
   // 先読み: 飛んでいる間に相手が進む分(1 回だけ詰める)
@@ -56,7 +57,7 @@ function shoot(w: World, sid: number, owner: number, x: number, z: number, h: nu
   flight = dlen(ax - x, az - z) / SHELL_SPEED;
   ax = t.x + t.vx * flight; az = t.z + t.vz * flight;
   const dist = Math.min(range, dlen(ax - x, az - z));
-  const sp = dist * SPREAD;
+  const sp = dist * SPREAD * spreadMul;
   const ft = Math.max(1, Math.round(flight * TICK_HZ));
   for (let i = 0; i < n; i++) {
     st.shells.push({
@@ -69,7 +70,7 @@ function shoot(w: World, sid: number, owner: number, x: number, z: number, h: nu
 }
 
 /** 敵(持ち主が違う艦・母港)で一番近いもの。range 以内 */
-function nearestEnemy(w: World, grid: Map<number, Ship[]>, owner: number, x: number, z: number, range: number, withBases = true): { id: number; x: number; z: number; d: number } | null {
+function nearestEnemy(w: World, grid: Map<number, Ship[]>, owner: number, x: number, z: number, range: number, withBases = true, sight = 1e9, visOf?: Map<number, number>): { id: number; x: number; z: number; d: number } | null {
   let best: { id: number; x: number; z: number; d: number } | null = null;
   const r = Math.ceil(range / CELL);
   const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
@@ -80,7 +81,7 @@ function nearestEnemy(w: World, grid: Map<number, Ship[]>, owner: number, x: num
       for (const o of list) {
         if (o.owner === owner) continue;
         const d = dlen(o.x - x, o.z - z);
-        if (d <= range && (!best || d < best.d || (d === best.d && o.id < best.id))) best = { id: o.id, x: o.x, z: o.z, d };
+        if (d <= range && d <= sight * (visOf?.get(o.id) ?? 1) && (!best || d < best.d || (d === best.d && o.id < best.id))) best = { id: o.id, x: o.x, z: o.z, d };
       }
     }
   for (const b of withBases ? w.state.bases : []) {
@@ -112,6 +113,9 @@ export function combatStep(w: World): void {
   }
   const byId = new Map<number, Ship>();
   for (const s of st.ships) byId.set(s.id, s);
+  // 視程(その艦のいる場所の天候。見られる側の視程で見える距離が決まる)
+  const visOf = new Map<number, number>();
+  for (const s of st.ships) visOf.set(s.id, weatherAt(w, s.x, s.z).vis);
 
   for (const s of st.ships) {
     if (s.reload > 0) s.reload--;
@@ -144,19 +148,22 @@ export function combatStep(w: World): void {
           if (Math.abs(dsin(wrapAngle(b - s.h))) < 0.9) s.pivot = want;
         }
       }
-      if (d <= cd.range) tid = s.target;
+      // 艦は、視界(視界 × 相手のいる場所の視程)の中でないと撃てない。母港・港は動かないので見える
+      const seen = s.target < 0 || d <= SIGHT[s.hull] * (visOf.get(s.target) ?? 1);
+      if (d <= cd.range && seen) tid = s.target;
       else tgt = null;
     }
     if (s.reload > 0) continue;
     // 自動: 命令の目標がないか射程外なら、近くの敵を撃つ(5 刻みに 1 度だけ探す)
     if (tid === null && (st.tick + s.id) % SCAN_EVERY === 0) {
-      const e = nearestEnemy(w, grid, s.owner, s.x, s.z, cd.range);
+      const e = nearestEnemy(w, grid, s.owner, s.x, s.z, cd.range, true, SIGHT[s.hull], visOf);
       if (e) { tid = e.id; const o = e.id >= 0 ? byId.get(e.id)! : null; tgt = o ? { x: o.x, z: o.z, vx: dcos(o.h) * o.v, vz: dsin(o.h) * o.v } : { x: e.x, z: e.z, vx: 0, vz: 0 }; }
     }
     if (tid === null || !tgt) continue;
     const b = datan(tgt.z - s.z, tgt.x - s.x);
     const n = Math.max(1, Math.ceil(cd.guns * arcFactor(s.h, b)));
-    shoot(w, s.id, s.owner, s.x, s.z, s.h, s.hull, n, cd.dmg, cd.range, tgt);
+    const wx = weatherAt(w, s.x, s.z);
+    shoot(w, s.id, s.owner, s.x, s.z, s.h, s.hull, n, cd.dmg, cd.range, tgt, 1 + (wx.sea * 0.07 + wx.rain * 0.3) * SIZE_K[s.hull]);
     s.reload = Math.round(cd.reload * TICK_HZ);
   }
 
@@ -165,7 +172,7 @@ export function combatStep(w: World): void {
     if (!b.alive) continue;
     if (b.reload > 0) { b.reload--; continue; }
     if ((st.tick + b.owner) % SCAN_EVERY !== 0) continue;
-    const e = nearestEnemy(w, grid, b.owner, b.x, b.z, BASE.range, false);
+    const e = nearestEnemy(w, grid, b.owner, b.x, b.z, BASE.range, false, 40, visOf);
     if (!e) continue;
     const o = byId.get(e.id)!;
     shoot(w, -1, b.owner, b.x, b.z, 0, "base", BASE.guns, BASE.dmg, BASE.range, { x: o.x, z: o.z, vx: dcos(o.h) * o.v, vz: dsin(o.h) * o.v });

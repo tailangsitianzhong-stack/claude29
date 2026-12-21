@@ -7,6 +7,7 @@
 import { type HullId } from "./classes";
 import { type Shell, type SimEvent } from "./combat";
 import { type Mine, type PlayerEcon } from "./economy";
+import { type WeatherState } from "./weather";
 import { type MapData } from "./map";
 import { type Rng } from "./rng";
 export declare const TICK_HZ = 10;
@@ -64,6 +65,7 @@ export interface GameState {
     shells: Shell[];
     mines: Mine[];
     players: PlayerEcon[];
+    weather: WeatherState;
 }
 export type Command = {
     t: "move";
@@ -109,6 +111,13 @@ export type Command = {
     t: "upgradePort";
     player: number;
     mine: number;
+}
+/** 調整用: 天候セルを作る(kind 0 雨 / 1 霧 / 2 嵐)、kind = -1 で全部消す */
+ | {
+    t: "weather";
+    kind: number;
+    x: number;
+    z: number;
 } | {
     t: "spawn";
     player: number;

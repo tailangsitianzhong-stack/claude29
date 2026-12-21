@@ -8,6 +8,7 @@ import { BASE, COMBAT, HULLS, STEERAGE, type HullId } from "./classes";
 import { combatStep, type Shell, type SimEvent } from "./combat";
 import { buildCmd, buildPortCmd, cancelBuildCmd, economyStep, newPlayers, upgradePortCmd, type Mine, type PlayerEcon } from "./economy";
 import { placeMines } from "./mines";
+import { SIZE_K, addCell, clearWeather, newWeather, weatherAt, weatherStep, type WeatherState } from "./weather";
 import { clamp, datan2, dcos, dlen, dsin, wrapAngle } from "./dmath";
 import { clearAt, generateTestMap, LAND, sampleDist, SHOAL, type MapData } from "./map";
 
@@ -28,7 +29,7 @@ export const PATHS_PER_TICK = 4;
 export const ARRIVE_R = 0.6;
 /** 押し合いで 1 刻みに動く量の上限(u)と、岸から戻す 1 回の量 */
 const MAX_PUSH = 0.12;
-const EJECT_STEPS = [0.2, 0.5, 1, 1.5];
+const EJECT_STEPS = [0.2, 0.5, 1, 1.5, 2.5];
 
 export interface Ship {
   id: number;
@@ -70,6 +71,7 @@ export interface GameState {
   shells: Shell[];
   mines: Mine[];
   players: PlayerEcon[];
+  weather: WeatherState;
 }
 
 export type Command =
@@ -83,6 +85,8 @@ export type Command =
   | { t: "cancelBuild"; player: number }
   | { t: "buildPort"; player: number; mine: number }
   | { t: "upgradePort"; player: number; mine: number }
+  /** 調整用: 天候セルを作る(kind 0 雨 / 1 霧 / 2 嵐)、kind = -1 で全部消す */
+  | { t: "weather"; kind: number; x: number; z: number }
   | { t: "spawn"; player: number; hull: HullId; x: number; z: number; h: number };
 
 /** 止まっている艦の位置(4 u の格子)。行き先が混んでいるとき、後から来た艦が手前で止まるために使う */
@@ -126,7 +130,7 @@ export interface WorldOptions { mapSize?: number }
 
 export function createWorld(seed: number, opts: WorldOptions = {}): World {
   const map = generateTestMap(seed, opts.mapSize ?? 256);
-  const state: GameState = { tick: 0, seed, rng: makeRng(seed ^ 0x5eed), nextId: 1, ships: [], bases: map.bases.map((b, i) => ({ owner: i, x: b.x, z: b.z, hp: BASE.hp, reload: 0, alive: true })), shells: [], mines: placeMines(map), players: newPlayers(map.bases.length) };
+  const state: GameState = { tick: 0, seed, rng: makeRng(seed ^ 0x5eed), nextId: 1, ships: [], bases: map.bases.map((b, i) => ({ owner: i, x: b.x, z: b.z, hp: BASE.hp, reload: 0, alive: true })), shells: [], mines: placeMines(map), players: newPlayers(map.bases.length), weather: newWeather(seed, map.size) };
   return { map, state, events: [] };
 }
 
@@ -165,6 +169,7 @@ function applyCommand(w: World, c: Command): void {
     }
     return;
   }
+  if (c.t === "weather") { if (c.kind < 0) clearWeather(w); else addCell(w, c.kind, c.x, c.z); return; }
   if (c.t === "build") { buildCmd(w, c.player, c.hull); return; }
   if (c.t === "cancelBuild") { cancelBuildCmd(w, c.player); return; }
   if (c.t === "buildPort") { buildPortCmd(w, c.player, c.mine); return; }
@@ -311,7 +316,10 @@ function steer(w: World, s: Ship): void {
   const da = wrapAngle(want - s.h);
   // 止まっていて行き先もないときは回らない
   if (s.goal || s.pivot !== null || s.v > 0.05) s.h = wrapAngle(s.h + clamp(da, -rate, rate));
-  s.v = clamp(s.v + clamp(vt - s.v, -hd.decel * DT, hd.accel * DT), 0, hd.vmax);
+  // 荒れた海では、小さい艦ほど遅くなる(海況 3 を超えた分)
+  const wmul = 1 - 0.05 * Math.max(0, weatherAt(w, s.x, s.z).sea - 3) * SIZE_K[s.hull];
+  vt = Math.min(vt, hd.vmax * wmul);
+  s.v = clamp(s.v + clamp(vt - s.v, -hd.decel * DT, hd.accel * DT), 0, hd.vmax * wmul);
 }
 
 /**
@@ -444,6 +452,7 @@ function eject(w: World): void {
 /** 1 刻み進める。cmds はこの刻みに効く命令(並び順も結果に効くので、全員で同じ順にする) */
 export function step(w: World, cmds: readonly Command[] = []): void {
   for (const c of cmds) applyCommand(w, c);
+  weatherStep(w);
   buildIdleGrid(w.state.ships);
   let budget = PATHS_PER_TICK;
   for (const s of w.state.ships) {
@@ -472,6 +481,8 @@ export function hashState(st: GameState): number {
     for (const p of s.path) num(p);
   }
   for (const b of st.bases) { num(b.hp); num(b.reload); mix(b.alive ? 1 : 0); }
+  for (const c of st.weather.cells) { num(c.x); num(c.z); num(c.age); num(c.kind); }
+  mix(st.weather.rng.s);
   for (const p of st.players) { num(p.gold); num(p.iron); for (const q of p.queue) { mix(q.hull.length); num(q.left); } }
   for (const m of st.mines) { num(m.stock); num(m.portOwner); num(m.level); num(m.hp); }
   for (const sh of st.shells) { num(sh.tx); num(sh.tz); num(sh.t1); num(sh.dmg); }

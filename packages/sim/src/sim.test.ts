@@ -5,6 +5,7 @@ import { COMBAT, HULL_IDS, HULLS, type HullId } from "./classes";
 import { arcFactor, baseTargetId, effDamage } from "./combat";
 import { buildCmd, popCap, popUsed, portTargetId } from "./economy";
 import { COST, ECON } from "./classes";
+import { FOG, STORM, addCell, clearWeather, spottedEnemies, sunElevation, weatherAt } from "./weather";
 import { datan2, dcos, dsin, wrapAngle } from "./dmath";
 import { clearAt, LAND } from "./map";
 import { findPath, lineClear, passable } from "./path";
@@ -231,6 +232,7 @@ describe("艦ごとの命令(R3)", () => {
 describe("戦闘(R4)", () => {
   const duel = (hullA: "patrol" | "destroyer" | "cruiser" | "battleship", hullB: typeof hullA, dist: number, ticks: number, orderA = true) => {
     const w = createWorld(5);
+    clearWeather(w);
     // 母港のそばの海で、2 隻がお互いに行き来できる位置を探す(島に囲まれた池を避ける)
     const base = w.map.bases[0]!;
     let ox = base.x, oz = base.z, bx = base.x + dist, bz = base.z;
@@ -384,5 +386,80 @@ describe("経済(R5)", () => {
       return hashState(w.state);
     };
     expect(run()).toBe(run());
+  });
+});
+
+describe("天候(R6)", () => {
+  it("同じ seed なら同じ天候、同じ刻みで同じ状態(ハッシュ)", () => {
+    const run = () => { const w = createWorld(6); for (let i = 0; i < 2000; i++) step(w); return hashState(w.state); };
+    expect(run()).toBe(run());
+  });
+
+  it("天候の値は範囲内で、時間とともに動く。セルは地図の外へ出ず回り込む", () => {
+    const w = createWorld(2), N = w.map.size;
+    const first = JSON.stringify(w.state.weather.cells.map((c) => [c.x, c.z]));
+    for (let i = 0; i < 6000; i++) {
+      step(w);
+      if (i % 400 === 0) for (let x = 0; x < N; x += 32) for (let z = 0; z < N; z += 32) {
+        const a = weatherAt(w, x, z);
+        expect(a.sea).toBeGreaterThanOrEqual(0); expect(a.sea).toBeLessThanOrEqual(8);
+        expect(a.vis).toBeGreaterThanOrEqual(0.12); expect(a.vis).toBeLessThanOrEqual(1);
+      }
+    }
+    for (const c of w.state.weather.cells) { expect(c.x).toBeGreaterThanOrEqual(0); expect(c.x).toBeLessThan(N); expect(c.z).toBeGreaterThanOrEqual(0); expect(c.z).toBeLessThan(N); }
+    expect(JSON.stringify(w.state.weather.cells.map((c) => [c.x, c.z]))).not.toBe(first);
+  });
+
+  it("嵐の中は海が荒れ、視程が落ちる。霧は視程を大きく落とす。夜は視程が下がる", () => {
+    const w = createWorld(1);
+    clearWeather(w);
+    const clear = weatherAt(w, 100, 100);
+    addCell(w, STORM, 100, 100);
+    const st = weatherAt(w, 100, 100);
+    expect(st.sea).toBeGreaterThan(clear.sea + 2); expect(st.vis).toBeLessThan(clear.vis);
+    clearWeather(w); addCell(w, FOG, 100, 100);
+    expect(weatherAt(w, 100, 100).vis).toBeLessThan(0.45);
+    clearWeather(w);
+    const noon = weatherAt(w, 5, 5).vis;
+    w.state.tick = 10 * 500; // 500 秒: 夜
+    expect(sunElevation(500)).toBeLessThan(0);
+    expect(weatherAt(w, 5, 5).vis).toBeLessThan(noon * 0.7);
+  });
+
+  it("予報: 近づいてくる嵐が、少し先の同じ場所の天候に出る", () => {
+    const w = createWorld(1);
+    clearWeather(w);
+    addCell(w, STORM, 100, 100);
+    // 風で流れるので、ahead 秒後の中心は今の位置と違う。どこかの先で、元の場所は荒れが変わる
+    const now = weatherAt(w, 100, 100, 0).storm, later = weatherAt(w, 100, 100, 100).storm;
+    expect(now).toBeGreaterThan(0.5);
+    expect(later).not.toBeCloseTo(now, 2);
+  });
+
+  it("霧の中では、視界の外の敵を撃てない(晴れていれば撃つ)", () => {
+    const fight = (fog: boolean) => {
+      const w = createWorld(5); clearWeather(w);
+      for (const bs of w.state.bases) bs.alive = false; // 母港の砲が混ざらないように
+      const base = w.map.bases[0]!;
+      let ax = base.x, az = base.z, bx = base.x + 30, bz = base.z;
+      search: for (let r = 0; r < 40; r += 3) for (let k = 0; k < 16; k++) {
+        const a = (k / 16) * 6.283, px = base.x + Math.cos(a) * r, pz = base.z + Math.sin(a) * r;
+        if (clearAt(w.map, px, pz, 4, true) && clearAt(w.map, px + 30, pz, 4, true)) { ax = px; az = pz; bx = px + 30; bz = pz; break search; }
+      }
+      if (fog) addCell(w, FOG, (ax + bx) / 2, az);
+      const a = addShip(w, 0, "battleship", ax, az, 0), b = addShip(w, 1, "battleship", bx, bz, Math.PI);
+      for (let i = 0; i < 300; i++) step(w);
+      return a.hp + b.hp;
+    };
+    expect(fight(false)).toBeLessThan(2 * COMBAT.battleship.hp);
+    expect(fight(true)).toBe(2 * COMBAT.battleship.hp);
+  });
+
+  it("見えている敵: 近ければ見え、遠いと見えない", () => {
+    const w = createWorld(1); clearWeather(w);
+    const a = addShip(w, 0, "cruiser", 100, 100, 0);
+    const near = addShip(w, 1, "patrol", 120, 100, 0), far = addShip(w, 1, "patrol", 200, 100, 0);
+    const s = spottedEnemies(w, 0);
+    expect(s.has(near.id)).toBe(true); expect(s.has(far.id)).toBe(false); void a;
   });
 });
