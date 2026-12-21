@@ -57,6 +57,17 @@ export type Command = {
     t: "stop";
     player: number;
     ids: number[];
+}
+/** 艦ごとに行き先と向きを決める(展開・隊形・取り消し)。自分の艦にだけ効く */
+ | {
+    t: "moveEach";
+    player: number;
+    orders: {
+        id: number;
+        x: number;
+        z: number;
+        h: number | null;
+    }[];
 } | {
     t: "spawn";
     player: number;

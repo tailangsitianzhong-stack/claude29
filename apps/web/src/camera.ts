@@ -26,6 +26,10 @@ export class CameraRig {
   private inertia: number;
   /** 動かし中か(タップ判定などで使う) */
   moved = false;
+  private _lock = false;
+  /** 1 本指でカメラを動かさない(矢印・四角・線を引いている間)。2 本指は効く */
+  get lock(): boolean { return this._lock; }
+  set lock(v: boolean) { this._lock = v; if (v) this.vel.set(0, 0); }
 
   constructor(readonly camera: THREE.PerspectiveCamera, private el: HTMLElement) {
     const q = new URLSearchParams(location.search);
@@ -58,6 +62,10 @@ export class CameraRig {
     const p = this.ptr.get(e.pointerId);
     if (!p) return;
     const nx = e.clientX, ny = e.clientY;
+    if (this.ptr.size === 1 && this._lock) {
+      p.x = nx; p.y = ny;
+      return;
+    }
     if (this.ptr.size === 1) {
       if (e.pointerType === "mouse" && (e.buttons & 2)) {
         this.yaw -= (nx - p.x) * 0.006;

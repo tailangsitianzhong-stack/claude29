@@ -1,7 +1,11 @@
 import * as THREE from "three";
 import { DT, HULL_IDS, HULLS, addShip, clearAt, createWorld, hashState, step, type Command, type Ship, type World } from "@fleet/sim";
 import { CameraRig, PITCHES } from "./camera";
-import { FleetView } from "./game/fleet";
+import { FleetView, OWNER_COLORS } from "./game/fleet";
+import { Hud, vibrate } from "./hud/hud";
+import { Minimap } from "./hud/minimap";
+import { FORMATIONS, arrowOrders, formation, type FormationKind, type P, type Slot, type Unit } from "./input/formation";
+import { Gesture, arrowTip, type GestureEvent } from "./input/gesture";
 import { Overlay } from "./game/overlay";
 import { buildTerrain } from "./game/terrain";
 import { Sky } from "./sea/sky";
@@ -9,7 +13,7 @@ import { Water, type WaterQuality } from "./sea/water";
 import { SEA_NAMES, buildWaves } from "./sea/waves";
 import { buildPanel, showReport } from "./ui";
 
-// R2: sim の土台を画面に出す(島・艦・タップで選んでタップで移動)。本格的な操作は R3。docs/r2-sim.md
+// 艦隊RTS。R2: sim の土台(docs/r2-sim.md)。R3: 操作と縦画面(docs/r3-controls.md)
 const q = new URLSearchParams(location.search);
 const debug = q.has("debug");
 const canvas = document.getElementById("c") as HTMLCanvasElement;
@@ -72,7 +76,7 @@ const rig = new CameraRig(camera, canvas);
 rig.limit = HALF + 10;
 const b0 = world.map.bases[ME]!;
 rig.target.set(b0.x - HALF + 14, 0, b0.z - HALF + 14);
-rig.dist = 42;
+rig.dist = window.innerWidth < window.innerHeight ? 56 : 42;
 const sunDir = new THREE.Vector3(-0.5, 0.38, -0.55).normalize();
 const sky = new Sky(sunDir, PRESETS[qi]!.clouds);
 const water = new Water(sunDir, PRESETS[qi]!);
@@ -96,8 +100,6 @@ buildPanel(
     { label: "角度", value: () => PITCHES[pi]!.name, onMinus: () => setPitch(pi - 1), onPlus: () => setPitch(pi + 1) },
   ],
   [
-    { label: "全艦選択", onClick: () => { selected = new Set(mine().map((s) => s.id)); } },
-    { label: "解除", onClick: () => { selected.clear(); } },
     { label: "全軍ランダム", onClick: () => randomOrders([0, 1, 2, 3]) },
     { label: "300隻", onClick: () => { for (let p = 0; p < 4; p++) spawnFleet(world, p, 75 - world.state.ships.filter((s) => s.owner === p).length); fleet.onTick(world.state.ships); } },
     { label: "計測 10秒", onClick: () => startBench() },
@@ -112,50 +114,236 @@ function setQuality(i: number): void {
   water.setQuality(p); sky.setClouds(p.clouds); resize();
 }
 
-// ---- タップ: 自艦を選ぶ / 海を押して移動(R2 の仮の操作) ----
+// ---- 操作(R3): docs/r3-controls.md ----
 const tapPick = Number(q.get("pick") ?? 34);
-let down: { x: number; y: number; t: number; n: number } | null = null;
-let touches = 0;
-canvas.addEventListener("pointerdown", (e) => {
-  touches++;
-  down = touches === 1 ? { x: e.clientX, y: e.clientY, t: performance.now(), n: 1 } : null;
-});
-canvas.addEventListener("pointermove", (e) => {
-  if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 10) down = null;
-});
-const endTouch = (e: PointerEvent) => {
-  touches = Math.max(0, touches - 1);
-  if (e.type !== "pointerup" || !down || performance.now() - down.t > 450) { if (touches === 0) down = null; return; }
-  const d = down; down = null;
-  onTap(d.x, d.y);
-};
-for (const t of ["pointerup", "pointercancel"]) canvas.addEventListener(t, (e) => endTouch(e as PointerEvent));
-
+const dragOff = Number(q.get("dragoff") ?? 40);
 const v3 = new THREE.Vector3();
-function pickShip(px: number, py: number): Ship | null {
+const HULL_SHORT: Record<string, string> = { battleship: "戦", cruiser: "巡", destroyer: "駆", patrol: "哨" };
+function screenOf(s: Ship): { x: number; y: number } | null {
+  const p = fleet.drawn.get(s.id);
+  if (!p) return null;
+  v3.copy(p).project(camera);
+  if (v3.z > 1) return null;
   const r = canvas.getBoundingClientRect();
+  return { x: r.left + ((v3.x + 1) / 2) * r.width, y: r.top + ((1 - v3.y) / 2) * r.height };
+}
+function pickShip(px: number, py: number): Ship | null {
   let best: Ship | null = null, bd = tapPick;
-  for (const s of world.state.ships) {
-    if (s.owner !== ME) continue;
-    const p = fleet.drawn.get(s.id);
+  for (const s of mine()) {
+    const p = screenOf(s);
     if (!p) continue;
-    v3.copy(p).project(camera);
-    if (v3.z > 1) continue;
-    const sx = r.left + ((v3.x + 1) / 2) * r.width, sy = r.top + ((1 - v3.y) / 2) * r.height;
-    const d = Math.hypot(sx - px, sy - py);
+    const d = Math.hypot(p.x - px, p.y - py);
     if (d < bd) { bd = d; best = s; }
   }
   return best;
 }
-function onTap(px: number, py: number): void {
-  const s = pickShip(px, py);
-  if (s) { selected = new Set([s.id]); return; }
-  if (!selected.size) return;
+const toWorld = (px: number, py: number): P | null => {
   const g = rig.groundAt(px, py);
-  if (!g) return;
-  const x = g.x + HALF, z = g.z + HALF;
-  pending.push({ t: "move", player: ME, ids: [...selected], x, z, h: null });
-  overlay.showMarker(x, z, clock);
+  return g ? { x: g.x + HALF, z: g.z + HALF } : null;
+};
+const unitOf = (s: Ship): Unit => ({ id: s.id, x: s.x, z: s.z, h: s.h, len: HULLS[s.hull].len, r: HULLS[s.hull].navR });
+const ringOf = (id: number) => { const s = world.state.ships.find((x) => x.id === id); return s ? HULLS[s.hull].len * 0.55 : 1; };
+
+// 元に戻す: 命令の前の行き先を覚えておき、moveEach / stop で戻す(5 回まで)
+type Snap = { id: number; goal: { x: number; z: number; h: number | null } | null }[];
+const undoStack: Snap[] = [];
+function issue(ids: number[], cmd: Command): void {
+  const set = new Set(ids);
+  undoStack.push(world.state.ships.filter((s) => set.has(s.id)).map((s) => ({ id: s.id, goal: s.goal ? { ...s.goal } : null })));
+  if (undoStack.length > 5) undoStack.shift();
+  pending.push(cmd);
+  hud.setUndo(undoStack.length);
+}
+function undo(): void {
+  const snap = undoStack.pop();
+  hud.setUndo(undoStack.length);
+  if (!snap) { hud.toast("戻せる命令はありません"); return; }
+  const alive = new Set(world.state.ships.map((s) => s.id));
+  const go = snap.filter((s) => s.goal && alive.has(s.id)).map((s) => ({ id: s.id, x: s.goal!.x, z: s.goal!.z, h: s.goal!.h }));
+  const st = snap.filter((s) => !s.goal && alive.has(s.id)).map((s) => s.id);
+  if (go.length) pending.push({ t: "moveEach", player: ME, orders: go });
+  if (st.length) pending.push({ t: "stop", player: ME, ids: st });
+  if (lastDeploy) { lastDeploy.until = 0; if (!deploying) hud.showForms(0, formKind); }
+  hud.toast("直前の命令を取り消しました");
+  vibrate();
+}
+
+// 展開: 線を引いて隊形を組む
+let deploying = false;
+let formKind: FormationKind = (FORMATIONS.find((f) => f.kind === q.get("form"))?.kind) ?? "line";
+let lastDeploy: { units: Unit[]; a: P; b: P; until: number } | null = null;
+let linePreview: { x0: number; y0: number; x: number; y: number } | null = null;
+let arrowDrag: { lead: number; ids: number[]; x0: number; y0: number; x: number; y: number } | null = null;
+function setDeploying(on: boolean): void {
+  if (on && !selected.size) { hud.toast("先に艦を選んでください"); return; }
+  deploying = on;
+  hud.setDeploying(on);
+  hud.showForms(on ? Infinity : 0, formKind);
+  if (on) hud.toast("海の上を指でなぞると、その線に隊形を組みます\n短く押すと、その点に組みます", 3);
+}
+function deployAt(a: P, b: P, units = selShips().map(unitOf)): void {
+  if (!units.length) return;
+  const slots = formation(formKind, units, a, b);
+  issue(slots.map((s) => s.id), { t: "moveEach", player: ME, orders: slots });
+  lastDeploy = { units, a, b, until: clock + 6 };
+  deploying = false;
+  hud.setDeploying(false);
+  hud.showForms(lastDeploy.until, formKind);
+  vibrate(15);
+}
+function chooseFormation(kind: string): void {
+  formKind = kind as FormationKind;
+  if (deploying) { hud.showForms(Infinity, formKind); return; }
+  // 展開した直後なら、同じ線で組み直す(前の命令は「戻す」に残る)
+  if (lastDeploy && clock < lastDeploy.until) {
+    const before = undoStack.pop();
+    deployAt(lastDeploy.a, lastDeploy.b, lastDeploy.units);
+    if (before) undoStack[undoStack.length - 1] = before; // 戻すと、展開の前へ戻る
+  }
+}
+
+function selectIn(x0: number, y0: number, x1: number, y1: number): void {
+  const lx = Math.min(x0, x1), hx = Math.max(x0, x1), ly = Math.min(y0, y1), hy = Math.max(y0, y1);
+  const ids = mine().filter((s) => { const p = screenOf(s); return p && p.x >= lx && p.x <= hx && p.y >= ly && p.y <= hy; }).map((s) => s.id);
+  if (!ids.length) { hud.toast("範囲に味方の艦がいません"); return; }
+  selected = new Set(ids);
+  vibrate(10);
+}
+
+function onGesture(e: GestureEvent): void {
+  switch (e.t) {
+    case "lock": rig.lock = e.on; break;
+    case "tap": onTap(e.x, e.y, e.ship, e.double); break;
+    case "arrowStart": {
+      if (!selected.has(e.ship)) selected = new Set([e.ship]);
+      arrowDrag = { lead: e.ship, ids: [...selected], x0: e.x, y0: e.y, x: e.x, y: e.y };
+      vibrate(8);
+      break;
+    }
+    case "arrowMove": if (arrowDrag) { arrowDrag.x = e.x; arrowDrag.y = e.y; } break;
+    case "arrowEnd": {
+      const plan = arrowDrag && arrowPlan(arrowDrag);
+      if (plan && !e.cancel) {
+        issue(plan.slots.map((s) => s.id), { t: "moveEach", player: ME, orders: plan.slots });
+        overlay.showMarker(plan.tip.x, plan.tip.z, clock);
+        vibrate(12);
+      }
+      arrowDrag = null;
+      break;
+    }
+    case "boxStart": hud.setBox({ x0: e.x, y0: e.y, x: e.x, y: e.y }); vibrate(15); break;
+    case "boxMove": hud.setBox(e); break;
+    case "boxEnd": hud.setBox(null); if (!e.cancel) selectIn(e.x0, e.y0, e.x, e.y); break;
+    case "lineStart": linePreview = { x0: e.x, y0: e.y, x: e.x, y: e.y }; break;
+    case "lineMove": linePreview = { ...e }; break;
+    case "lineEnd": {
+      linePreview = null;
+      const a = toWorld(e.x0, e.y0), b = toWorld(e.x, e.y);
+      if (!e.cancel && a && b) deployAt(a, b);
+      break;
+    }
+  }
+}
+
+/** 矢印の行き先: つかんだ艦から指の少し上の点へ。ほかの艦は隊形を保つ */
+function arrowPlan(d: NonNullable<typeof arrowDrag>): { from: P; tip: P; slots: Slot[] } | null {
+  const lead = world.state.ships.find((s) => s.id === d.lead);
+  if (!lead) return null;
+  const t = arrowTip(d.x0, d.y0, d.x, d.y, dragOff);
+  const tip = toWorld(t.x, t.y);
+  if (!tip) return null;
+  const p = fleet.drawn.get(lead.id);
+  const from = p ? { x: p.x + HALF, z: p.z + HALF } : { x: lead.x, z: lead.z };
+  const h = Math.atan2(tip.z - from.z, tip.x - from.x);
+  const units = world.state.ships.filter((s) => d.ids.includes(s.id)).map(unitOf);
+  return { from, tip, slots: arrowOrders(units, lead.id, tip, h) };
+}
+
+function selectSameHull(id: number): void {
+  const s0 = world.state.ships.find((s) => s.id === id);
+  if (!s0) return;
+  const w = window.innerWidth, h = window.innerHeight;
+  selected = new Set(mine().filter((s) => { if (s.hull !== s0.hull) return false; const p = screenOf(s); return p && p.x >= 0 && p.x <= w && p.y >= 0 && p.y <= h; }).map((s) => s.id));
+}
+
+function onTap(px: number, py: number, ship: number | null, double: boolean): void {
+  if (deploying) { const p = toWorld(px, py); if (p) deployAt(p, p); return; }
+  if (ship !== null) {
+    if (double) selectSameHull(ship); else selected = new Set([ship]);
+    vibrate(6);
+    return;
+  }
+  if (!selected.size) return;
+  const p = toWorld(px, py);
+  if (!p) return;
+  const ids = [...selected];
+  issue(ids, { t: "move", player: ME, ids, x: p.x, z: p.z, h: null });
+  overlay.showMarker(p.x, p.z, clock);
+}
+
+const gesture = new Gesture({ pickOwn: (x, y) => pickShip(x, y)?.id ?? null, deploying: () => deploying, emit: onGesture });
+canvas.addEventListener("pointerdown", (e) => gesture.pointerDown(e.pointerId, e.clientX, e.clientY, performance.now(), e.button));
+canvas.addEventListener("pointermove", (e) => gesture.pointerMove(e.pointerId, e.clientX, e.clientY, performance.now()));
+canvas.addEventListener("pointerup", (e) => gesture.pointerUp(e.pointerId, e.clientX, e.clientY, performance.now()));
+canvas.addEventListener("pointercancel", (e) => gesture.pointerCancel(e.pointerId));
+
+const hud = new Hud({
+  deploy: () => setDeploying(!deploying),
+  stop: () => {
+    if (!selected.size) { hud.toast("先に艦を選んでください"); return; }
+    const ids = [...selected];
+    issue(ids, { t: "stop", player: ME, ids });
+    vibrate();
+  },
+  undo,
+  all: () => { selected = new Set(mine().map((s) => s.id)); },
+  clear: () => { selected.clear(); if (deploying) setDeploying(false); },
+  formation: chooseFormation,
+}, FORMATIONS);
+hud.setUndo(0);
+const minimap = new Minimap(world.map, OWNER_COLORS.map((c) => `#${c.toString(16).padStart(6, "0")}`), (x, z) => {
+  rig.target.x = THREE.MathUtils.clamp(x - HALF, -rig.limit, rig.limit);
+  rig.target.z = THREE.MathUtils.clamp(z - HALF, -rig.limit, rig.limit);
+});
+document.body.append(minimap.el);
+
+/** 画面の四隅が指す海(地平線より上の隅は、海に当たるところまで下げる) */
+function viewQuad(): P[] {
+  const w = window.innerWidth, h = window.innerHeight;
+  const out: P[] = [];
+  for (const [cx, cy] of [[0, 0], [w, 0], [w, h], [0, h]] as const) {
+    let g: P | null = null;
+    for (let y = cy; y <= h && !g; y += h / 16) g = toWorld(cx, y);
+    if (g) out.push(g);
+  }
+  return out;
+}
+
+/** 毎フレーム: 矢印・線の下見、選択の表示、小さな地図 */
+function updateControls(now: number): void {
+  gesture.tick(now);
+  const plan = arrowDrag && arrowPlan(arrowDrag);
+  const w = Math.max(0.5, rig.dist * 0.014);
+  if (plan) {
+    overlay.setArrow(plan.from, plan.tip, w);
+    overlay.setSlots(plan.slots.length > 1 ? plan.slots.map((s) => ({ ...s, r: ringOf(s.id) })) : []);
+  } else if (linePreview) {
+    overlay.setArrow(null);
+    const a = toWorld(linePreview.x0, linePreview.y0), b = toWorld(linePreview.x, linePreview.y);
+    if (a && b) overlay.setSlots(formation(formKind, selShips().map(unitOf), a, b).map((s) => ({ ...s, r: ringOf(s.id) })), { ax: a.x, az: a.z, bx: b.x, bz: b.z });
+  } else {
+    overlay.setArrow(null);
+    overlay.setSlots([]);
+  }
+  const sel = selShips();
+  if (sel.length) {
+    const c: Record<string, number> = {};
+    for (const s of sel) c[s.hull] = (c[s.hull] ?? 0) + 1;
+    const parts = ["battleship", "cruiser", "destroyer", "patrol"].filter((k) => c[k]).map((k) => `${HULL_SHORT[k]}${c[k]}`);
+    hud.setSelection(`選択 ${sel.length}隻(${parts.join(" ")})${deploying ? " ・ 展開: 線を引く" : ""}`);
+  } else hud.setSelection("");
+  hud.update(clock);
+  minimap.draw(now, world.state.ships, viewQuad(), selected);
 }
 
 function resize(): void {
@@ -163,6 +351,8 @@ function resize(): void {
   renderer.setPixelRatio(dpr);
   renderer.setSize(w, h, false);
   camera.aspect = w / Math.max(1, h);
+  // 縦画面では横が狭いので、縦の画角を広げる
+  camera.fov = camera.aspect < 0.8 ? 64 : 50;
   camera.updateProjectionMatrix();
 }
 window.addEventListener("resize", resize);
@@ -245,6 +435,7 @@ function loop(now: number): void {
   rig.update(dt);
   fleet.draw(world.state.ships, alpha, waves, clock, rig.target);
   overlay.update(selShips(), fleet.drawn, clock);
+  updateControls(now);
   water.update(waves, sea, clock, rig.target, camera.position);
   sky.mat.uniforms.uTime!.value = clock;
   sky.mesh.position.copy(camera.position);
@@ -270,6 +461,6 @@ function loop(now: number): void {
 requestAnimationFrame(loop);
 
 // 確認用(Playwright から触る)
-(window as unknown as { __fleet: unknown }).__fleet = { world, selected: () => selected, camera, rig, fleet, onTap };
+(window as unknown as { __fleet: unknown }).__fleet = { world, selected: () => selected, camera, rig, fleet, onTap, gesture, screenOf, setDeploying, chooseFormation, undo, pending };
 
 if ("serviceWorker" in navigator && import.meta.env.PROD) navigator.serviceWorker.register("/sw.js").catch(() => {});

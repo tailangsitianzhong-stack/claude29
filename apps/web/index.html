@@ -17,14 +17,11 @@
   canvas { display: block; width: 100%; height: 100%; }
   #hud { position: fixed; left: max(10px, env(safe-area-inset-left)); top: max(8px, env(safe-area-inset-top)); font-size: 12px; opacity: .8; pointer-events: none; text-shadow: 0 1px 2px #000; }
   #debug { white-space: pre; font: 11px/1.4 ui-monospace, Menlo, monospace; margin-top: 4px; }
-  #rotate { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; background: #06141f; font-size: 18px; line-height: 1.8; padding: 24px; z-index: 5; }
-  @media (orientation: portrait) { #rotate { display: flex; } }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="hud"><div id="ver"></div><div id="debug"></div></div>
-<div id="rotate"><div>端末を横向きにしてください<br /><small>このゲームは横向き専用です</small></div></div>
 <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

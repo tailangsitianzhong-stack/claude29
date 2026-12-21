@@ -89,7 +89,7 @@ export class WakeView {
       // 先頭 = いまの艦尾(動いているときだけ。止まったら残りが消えるのを待つ)
       if (moving) {
         const k = Math.min(1, s.v / hd.vmax);
-        put(s.x - Math.cos(s.h) * hd.len * 0.45, s.z - Math.sin(s.h) * hd.len * 0.45, -Math.sin(s.h), Math.cos(s.h), hd.beam * (1.2 + 0.4 * k), 0.5 * k);
+        put(s.x - Math.cos(s.h) * hd.len * 0.45, s.z - Math.sin(s.h) * hd.len * 0.45, -Math.sin(s.h), Math.cos(s.h), hd.beam * (1.2 + 0.4 * k), 0.7 * k);
       }
       if (a) {
         for (let i = a.length - 1; i >= 0 && w < POINTS; i--) {

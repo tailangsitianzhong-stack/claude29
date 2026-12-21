@@ -61,6 +61,8 @@ export interface GameState {
 export type Command =
   | { t: "move"; player: number; ids: number[]; x: number; z: number; h?: number | null }
   | { t: "stop"; player: number; ids: number[] }
+  /** 艦ごとに行き先と向きを決める(展開・隊形・取り消し)。自分の艦にだけ効く */
+  | { t: "moveEach"; player: number; orders: { id: number; x: number; z: number; h: number | null }[] }
   | { t: "spawn"; player: number; hull: HullId; x: number; z: number; h: number };
 
 /** 止まっている艦の位置(4 u の格子)。行き先が混んでいるとき、後から来た艦が手前で止まるために使う */
@@ -131,6 +133,16 @@ export function groupTargets(ships: Ship[], x: number, z: number): { x: number; 
 function applyCommand(w: World, c: Command): void {
   const st = w.state;
   if (c.t === "spawn") { addShip(w, c.player, c.hull, c.x, c.z, c.h); return; }
+  if (c.t === "moveEach") {
+    const byId = new Map(st.ships.map((s) => [s.id, s]));
+    for (const o of c.orders) {
+      const s = byId.get(o.id);
+      if (!s || s.owner !== c.player) continue;
+      s.goal = { x: o.x, z: o.z, h: o.h };
+      s.path = []; s.pi = 0; s.needPath = true; s.stuck = 0; s.pivot = null;
+    }
+    return;
+  }
   const set = new Set(c.ids);
   const ships = st.ships.filter((s) => set.has(s.id) && s.owner === c.player);
   if (c.t === "stop") {

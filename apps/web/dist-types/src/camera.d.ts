@@ -27,6 +27,10 @@ export declare class CameraRig {
     private inertia;
     /** 動かし中か(タップ判定などで使う) */
     moved: boolean;
+    private _lock;
+    /** 1 本指でカメラを動かさない(矢印・四角・線を引いている間)。2 本指は効く */
+    get lock(): boolean;
+    set lock(v: boolean);
     constructor(camera: THREE.PerspectiveCamera, el: HTMLElement);
     /** 画面の点が指す海面(y = 0)の位置 */
     groundAt(px: number, py: number, out?: THREE.Vector3): THREE.Vector3 | null;

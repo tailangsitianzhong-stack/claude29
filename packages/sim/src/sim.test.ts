@@ -206,3 +206,21 @@ describe("密集(R2.1)", () => {
     }, 60000);
   }
 });
+
+describe("艦ごとの命令(R3)", () => {
+  it("moveEach: 艦ごとの行き先と向きに着く。他人の艦は動かない", () => {
+    const w = createWorld(13);
+    const b = w.map.bases[0]!;
+    const a = addShip(w, 0, "destroyer", b.x, b.z, 0);
+    const c = addShip(w, 0, "cruiser", b.x + 4, b.z + 4, 0);
+    const e = addShip(w, 1, "patrol", b.x + 8, b.z, 0);
+    const want = [{ id: a.id, x: b.x + 26, z: b.z + 6, h: Math.PI / 2 }, { id: c.id, x: b.x + 26, z: b.z + 14, h: Math.PI / 2 }, { id: e.id, x: b.x + 30, z: b.z, h: 0 }];
+    step(w, [{ t: "moveEach", player: 0, orders: want }]);
+    expect(e.goal).toBeNull();
+    for (let t = 0; t < TICK_HZ * 120 && (a.goal || c.goal || a.pivot !== null || c.pivot !== null); t++) step(w);
+    for (const [s, o] of [[a, want[0]!], [c, want[1]!]] as const) {
+      expect(Math.hypot(s.x - o.x, s.z - o.z)).toBeLessThan(1.5);
+      expect(Math.abs(wrapAngle(s.h - o.h))).toBeLessThan(0.05);
+    }
+  });
+});
