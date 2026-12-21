@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { HULL_IDS, HULLS, type HullId, type Ship } from "@fleet/sim";
 import { waveTilt, type Wave } from "../sea/waves";
+import { WakeView } from "./wake";
 
 /**
  * 艦の表示(仮の形。R4b で実在艦の設計データから作る)。船体の種類ごとに InstancedMesh 1 つ(描画命令 4 回)。
@@ -54,8 +55,11 @@ export class FleetView {
   private c = new THREE.Color();
   /** 描いた位置(選択の判定用)。id → 世界座標 */
   readonly drawn = new Map<number, THREE.Vector3>();
+  readonly wake: WakeView;
 
   constructor(private half: number, max = 600) {
+    this.wake = new WakeView(half);
+    this.group.add(this.wake.mesh);
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
     // インスタンスの色(勢力)は aTeam のところだけに効かせる(ふつうは全体に掛かる)
     mat.onBeforeCompile = (sh) => {
@@ -81,12 +85,13 @@ export class FleetView {
       if (t) { t.px = t.x; t.pz = t.z; t.ph = t.h; t.x = s.x; t.z = s.z; t.h = s.h; }
       else this.tracks.set(s.id, { px: s.x, pz: s.z, ph: s.h, x: s.x, z: s.z, h: s.h });
     }
-    for (const id of [...this.tracks.keys()]) if (!seen.has(id)) { this.tracks.delete(id); this.drawn.delete(id); }
+    for (const id of [...this.tracks.keys()]) if (!seen.has(id)) { this.tracks.delete(id); this.drawn.delete(id); this.wake.forget(id); }
   }
 
   /** alpha = 前の刻みから今の刻みまでの割合(0〜1) */
-  draw(ships: readonly Ship[], alpha: number, waves: readonly Wave[], t: number): void {
+  draw(ships: readonly Ship[], alpha: number, waves: readonly Wave[], t: number, focus: THREE.Vector3): void {
     const counts = new Map<HullId, number>();
+    const wk: { id: number; x: number; z: number; h: number; v: number; hull: HullId }[] = [];
     for (const s of ships) {
       const tr = this.tracks.get(s.id);
       if (!tr) continue;
@@ -109,7 +114,10 @@ export class FleetView {
       mesh.setMatrixAt(i, this.m);
       mesh.setColorAt(i, this.c.setHex(OWNER_COLORS[s.owner % 4]!));
       this.drawn.set(s.id, p);
+      this.wake.record(s.id, wx, wz, h, s.v, s.hull, t);
+      wk.push({ id: s.id, x: wx, z: wz, h, v: s.v, hull: s.hull });
     }
+    this.wake.update(wk, waves, t, focus);
     for (const [h, mesh] of this.meshes) {
       mesh.count = counts.get(h) ?? 0;
       mesh.instanceMatrix.needsUpdate = true;

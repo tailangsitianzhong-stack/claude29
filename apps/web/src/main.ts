@@ -243,7 +243,7 @@ function loop(now: number): void {
   sea += (seaGoal - sea) * Math.min(1, dt * 0.8);
   buildWaves(sea, wind, waves);
   rig.update(dt);
-  fleet.draw(world.state.ships, alpha, waves, clock);
+  fleet.draw(world.state.ships, alpha, waves, clock, rig.target);
   overlay.update(selShips(), fleet.drawn, clock);
   water.update(waves, sea, clock, rig.target, camera.position);
   sky.mat.uniforms.uTime!.value = clock;
