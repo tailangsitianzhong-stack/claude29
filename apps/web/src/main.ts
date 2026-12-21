@@ -1,11 +1,14 @@
 import * as THREE from "three";
-import { DT, HULL_IDS, HULLS, addShip, clearAt, createWorld, hashState, step, type Command, type Ship, type World } from "@fleet/sim";
+import { COMBAT, DT, HULL_IDS, HULLS, addShip, baseTargetId, clearAt, createWorld, dlen, hashState, step, type Command, type Ship, type World } from "@fleet/sim";
 import { CameraRig, PITCHES } from "./camera";
 import { FleetView, OWNER_COLORS } from "./game/fleet";
 import { Hud, vibrate } from "./hud/hud";
 import { Minimap } from "./hud/minimap";
 import { FORMATIONS, arrowOrders, formation, type FormationKind, type P, type Slot, type Unit } from "./input/formation";
 import { Gesture, arrowTip, type GestureEvent } from "./input/gesture";
+import { Bars } from "./game/bars";
+import { BasesView } from "./game/bases";
+import { Effects } from "./game/effects";
 import { Overlay } from "./game/overlay";
 import { buildTerrain } from "./game/terrain";
 import { Sky } from "./sea/sky";
@@ -59,13 +62,38 @@ let selected = new Set<number>();
 const mine = () => world.state.ships.filter((s) => s.owner === ME);
 const selShips = () => world.state.ships.filter((s) => selected.has(s.id));
 
-// 相手(仮): 25 秒ごとに、全艦をどこかへ動かす
+// 相手(仮の AI): 25 秒ごとに、生きている別の勢力の母港へ向けて全艦が進む。近くに敵がいれば、その艦を狙う(R4)
 let rndS = seed * 9301 + 49297;
 const rnd = () => ((rndS = (rndS * 9301 + 49297) % 233280) / 233280);
+const alive = (p: number) => world.state.bases[p]?.alive && world.state.ships.some((s) => s.owner === p);
 function randomOrders(players: number[]): void {
   for (const p of players) {
     const ids = world.state.ships.filter((s) => s.owner === p).map((s) => s.id);
     if (ids.length) pending.push({ t: "move", player: p, ids, x: 24 + rnd() * (N - 48), z: 24 + rnd() * (N - 48), h: null });
+  }
+}
+function aiAdvance(players: number[]): void {
+  for (const p of players) {
+    const foes = world.state.bases.filter((b) => b.alive && b.owner !== p && alive(b.owner));
+    const mine = world.state.ships.filter((s) => s.owner === p && !s.target).map((s) => s.id);
+    if (!foes.length || !mine.length) continue;
+    const b = foes[Math.floor(rnd() * foes.length)]!, own = world.state.bases[p]!;
+    const dx = own.x - b.x, dz = own.z - b.z, d = Math.max(1, dlen(dx, dz));
+    pending.push({ t: "move", player: p, ids: mine, x: b.x + (dx / d) * 36, z: b.z + (dz / d) * 36, h: null });
+  }
+}
+function aiTargets(players: number[]): void {
+  for (const p of players) {
+    for (const s of world.state.ships) {
+      if (s.owner !== p || s.target !== null || s.goal) continue;
+      let best: Ship | null = null, bd = 60;
+      for (const o of world.state.ships) {
+        if (o.owner === p) continue;
+        const d = dlen(o.x - s.x, o.z - s.z);
+        if (d < bd) { bd = d; best = o; }
+      }
+      if (best) pending.push({ t: "attack", player: p, ids: [s.id], target: best.id });
+    }
   }
 }
 
@@ -84,9 +112,12 @@ const terrain = buildTerrain(world.map);
 water.setShore(terrain.shoreTex, N);
 const fleet = new FleetView(HALF);
 const overlay = new Overlay(HALF);
+const effects = new Effects(HALF);
+const basesView = new BasesView(world.state.bases, HALF);
+const bars = new Bars();
 const sunLight = new THREE.DirectionalLight(0xfff3dc, 1.5);
 sunLight.position.copy(sunDir).multiplyScalar(50);
-scene.add(sky.mesh, water.mesh, terrain.mesh, fleet.group, overlay.group, new THREE.AmbientLight(0xffffff, 1.0), sunLight);
+scene.add(sky.mesh, water.mesh, terrain.mesh, fleet.group, basesView.group, overlay.group, effects.points, new THREE.AmbientLight(0xffffff, 1.0), sunLight);
 
 let seaGoal = Number(q.get("sea") ?? 3), sea = seaGoal;
 const wind = THREE.MathUtils.degToRad(Number(q.get("wind") ?? 30));
@@ -127,15 +158,36 @@ function screenOf(s: Ship): { x: number; y: number } | null {
   const r = canvas.getBoundingClientRect();
   return { x: r.left + ((v3.x + 1) / 2) * r.width, y: r.top + ((1 - v3.y) / 2) * r.height };
 }
-function pickShip(px: number, py: number): Ship | null {
+function pickShip(px: number, py: number, own = true): Ship | null {
   let best: Ship | null = null, bd = tapPick;
-  for (const s of mine()) {
+  for (const s of own ? mine() : world.state.ships.filter((o) => o.owner !== ME)) {
     const p = screenOf(s);
     if (!p) continue;
     const d = Math.hypot(p.x - px, p.y - py);
     if (d < bd) { bd = d; best = s; }
   }
   return best;
+}
+/** 指の下の敵(艦か母港)。艦を優先。返すのは attack の目標番号 */
+function pickEnemy(px: number, py: number): number | null {
+  const s = pickShip(px, py, false);
+  if (s) return s.id;
+  for (const b of world.state.bases) {
+    if (b.owner === ME || !b.alive) continue;
+    v3.set(b.x - HALF, 0.8, b.z - HALF).project(camera);
+    if (v3.z > 1) continue;
+    const r = canvas.getBoundingClientRect();
+    if (Math.hypot(r.left + ((v3.x + 1) / 2) * r.width - px, r.top + ((1 - v3.y) / 2) * r.height - py) < tapPick + 6) return baseTargetId(b.owner);
+  }
+  return null;
+}
+function attack(target: number): void {
+  const ids = [...selected];
+  if (!ids.length) return;
+  issue(ids, { t: "attack", player: ME, ids, target });
+  const o = target >= 0 ? world.state.ships.find((s) => s.id === target) : world.state.bases[-target - 1];
+  if (o) overlay.showMarker(o.x, o.z, clock);
+  vibrate(18);
 }
 const toWorld = (px: number, py: number): P | null => {
   const g = rig.groundAt(px, py);
@@ -222,6 +274,11 @@ function onGesture(e: GestureEvent): void {
     }
     case "arrowMove": if (arrowDrag) { arrowDrag.x = e.x; arrowDrag.y = e.y; } break;
     case "arrowEnd": {
+      if (arrowDrag && !e.cancel) {
+        const t = arrowTip(arrowDrag.x0, arrowDrag.y0, e.x, e.y, dragOff);
+        const foe = pickEnemy(t.x, t.y) ?? pickEnemy(e.x, e.y);
+        if (foe !== null) { selected = new Set(arrowDrag.ids); attack(foe); arrowDrag = null; break; }
+      }
       const plan = arrowDrag && arrowPlan(arrowDrag);
       if (plan && !e.cancel) {
         issue(plan.slots.map((s) => s.id), { t: "moveEach", player: ME, orders: plan.slots });
@@ -274,6 +331,8 @@ function onTap(px: number, py: number, ship: number | null, double: boolean): vo
     return;
   }
   if (!selected.size) return;
+  const foe = pickEnemy(px, py);
+  if (foe !== null) { attack(foe); return; }
   const p = toWorld(px, py);
   if (!p) return;
   const ids = [...selected];
@@ -336,6 +395,7 @@ function updateControls(now: number): void {
     overlay.setSlots([]);
   }
   const sel = selShips();
+  overlay.setRanges(sel.length && sel.length <= 6 ? sel.map((s) => ({ x: s.x, z: s.z, r: COMBAT[s.hull].range })) : []);
   if (sel.length) {
     const c: Record<string, number> = {};
     for (const s of sel) c[s.hull] = (c[s.hull] ?? 0) + 1;
@@ -403,11 +463,48 @@ function finishBench(b: Bench): void {
   showReport("計測の結果", text);
 }
 
+// ---- 戦闘の表示(R4) ----
+let flashT = 0;
+function handleEvents(): void {
+  const ev = world.events;
+  if (!ev.length) return;
+  effects.onEvents(ev, () => 0);
+  for (const e of ev) {
+    if (e.k === "sunk") {
+      fleet.sink(e, clock);
+      selected.delete(e.id);
+      if (e.owner === ME) vibrate(40);
+    } else if (e.k === "baseDown") {
+      const b = world.state.bases[e.owner]!;
+      for (let i = 0; i < 6; i++) effects.splash(b.x - HALF + (rnd() - 0.5) * 4, b.z - HALF + (rnd() - 0.5) * 4, 0, 2);
+      hud.toast(e.owner === ME ? "母港が落ちました" : `母港を落としました(${["青", "赤", "緑", "黄"][e.owner]})`, 3);
+    } else if (e.k === "hit" && world.state.ships.find((s) => s.id === e.id)?.owner === ME && clock - flashT > 3) {
+      flashT = clock; hud.toast("味方が被弾しています", 1.2);
+    }
+  }
+  checkEnd();
+}
+let ended = false;
+function checkEnd(): void {
+  if (ended) return;
+  const meDead = !world.state.bases[ME]!.alive || !world.state.ships.some((s) => s.owner === ME);
+  const foesLeft = [1, 2, 3].some((p) => world.state.bases[p]!.alive && world.state.ships.some((s) => s.owner === p));
+  if (!meDead && foesLeft) return;
+  ended = true;
+  const d = document.createElement("div");
+  d.id = "endcard";
+  d.innerHTML = `<div><h2>${meDead ? "敗北" : "勝利"}</h2><p>${meDead ? "母港か艦隊を失いました" : "敵の母港と艦隊を片づけました"}</p><button>もう一度</button></div>`;
+  d.querySelector("button")!.onclick = () => location.reload();
+  for (const ev2 of ["pointerdown", "pointermove", "touchstart"]) d.addEventListener(ev2, (e) => e.stopPropagation());
+  document.body.append(d);
+}
+
 // ---- ループ: sim は 10 Hz の固定刻み、画面は補間して描く ----
 const loadMs = performance.now() - loadT0;
 fleet.onTick(world.state.ships);
 let frames = 0, acc = 0, fps = 0, ms = 0, lastAdapt = 0, prev = performance.now(), clock = 0, simAcc = 0;
-let simMs = 0, simN = 0, simMax = 0, nextAi = 10;
+let simMs = 0, simN = 0, simMax = 0, nextAi = 20;
+const aiOn = !q.has("noai");
 function loop(now: number): void {
   requestAnimationFrame(loop);
   const rawMs = now - prev;
@@ -419,13 +516,15 @@ function loop(now: number): void {
   simAcc += dt;
   let steps = 0;
   while (simAcc >= DT && steps < 4) {
-    if (world.state.tick / 10 >= nextAi) { randomOrders([1, 2, 3]); nextAi += 25; }
+    if (aiOn && world.state.tick / 10 >= nextAi) { aiAdvance([1, 2, 3]); nextAi += 25; }
+    if (aiOn && world.state.tick % 30 === 0) aiTargets([1, 2, 3]);
     const a = performance.now();
     step(world, pending.splice(0));
     const d = performance.now() - a;
     simMs += d; simN++; simMax = Math.max(simMax, d);
     if (bench) bench.sim.push(d);
     fleet.onTick(world.state.ships);
+    handleEvents();
     simAcc -= DT; steps++;
   }
   if (steps === 4) simAcc = 0;
@@ -436,6 +535,9 @@ function loop(now: number): void {
   fleet.draw(world.state.ships, alpha, waves, clock, rig.target);
   overlay.update(selShips(), fleet.drawn, clock);
   updateControls(now);
+  effects.update(dt, world.state.shells, world.state.tick + alpha);
+  basesView.update(world.state.bases, clock);
+  bars.draw(camera, world.state.ships, world.state.bases, fleet.drawn, selected, HALF);
   water.update(waves, sea, clock, rig.target, camera.position);
   sky.mat.uniforms.uTime!.value = clock;
   sky.mesh.position.copy(camera.position);
@@ -461,6 +563,6 @@ function loop(now: number): void {
 requestAnimationFrame(loop);
 
 // 確認用(Playwright から触る)
-(window as unknown as { __fleet: unknown }).__fleet = { world, selected: () => selected, camera, rig, fleet, onTap, gesture, screenOf, setDeploying, chooseFormation, undo, pending };
+(window as unknown as { __fleet: unknown }).__fleet = { world, selected: () => selected, simStep: (n: number) => { for (let i = 0; i < n; i++) { step(world, pending.splice(0)); fleet.onTick(world.state.ships); handleEvents(); } }, attack, pickEnemy, camera, rig, fleet, onTap, gesture, screenOf, setDeploying, chooseFormation, undo, pending };
 
 if ("serviceWorker" in navigator && import.meta.env.PROD) navigator.serviceWorker.register("/sw.js").catch(() => {});

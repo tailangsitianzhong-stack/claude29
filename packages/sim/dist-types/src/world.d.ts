@@ -5,6 +5,7 @@
  * - state は JSON にできる形だけ。map は seed から作り直せるので state に入れない。
  */
 import { type HullId } from "./classes";
+import { type Shell, type SimEvent } from "./combat";
 import { type MapData } from "./map";
 import { type Rng } from "./rng";
 export declare const TICK_HZ = 10;
@@ -38,6 +39,19 @@ export interface Ship {
     stuck: number;
     /** 着いたあと、止まったまま合わせる向き(null = なし)。曲がりきれなかった分だけをゆっくり直す */
     pivot: number | null;
+    /** 戦闘: 体力、次に撃てるまでの刻み、攻撃の目標(艦の id / 負 = 母港 / null)、目標を追っている最中か */
+    hp: number;
+    reload: number;
+    target: number | null;
+    chasing: boolean;
+}
+export interface Base {
+    owner: number;
+    x: number;
+    z: number;
+    hp: number;
+    reload: number;
+    alive: boolean;
 }
 export interface GameState {
     tick: number;
@@ -45,6 +59,8 @@ export interface GameState {
     rng: Rng;
     nextId: number;
     ships: Ship[];
+    bases: Base[];
+    shells: Shell[];
 }
 export type Command = {
     t: "move";
@@ -68,6 +84,13 @@ export type Command = {
         z: number;
         h: number | null;
     }[];
+}
+/** 攻撃: target は艦の id、母港なら baseTargetId(持ち主) */
+ | {
+    t: "attack";
+    player: number;
+    ids: number[];
+    target: number;
 } | {
     t: "spawn";
     player: number;
@@ -79,6 +102,8 @@ export type Command = {
 export interface World {
     map: MapData;
     state: GameState;
+    /** この刻みに起きたこと(表示用。state には入れない) */
+    events: SimEvent[];
 }
 export interface WorldOptions {
     mapSize?: number;

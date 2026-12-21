@@ -56,6 +56,8 @@ export class FleetView {
   /** 描いた位置(選択の判定用)。id → 世界座標 */
   readonly drawn = new Map<number, THREE.Vector3>();
   readonly wake: WakeView;
+  /** 沈んでいく艦(見た目だけ)。6 秒で消える */
+  private ghosts: { x: number; z: number; h: number; hull: HullId; owner: number; t0: number; side: number }[] = [];
 
   constructor(private half: number, max = 600) {
     this.wake = new WakeView(half);
@@ -88,6 +90,11 @@ export class FleetView {
     for (const id of [...this.tracks.keys()]) if (!seen.has(id)) { this.tracks.delete(id); this.drawn.delete(id); this.wake.forget(id); }
   }
 
+  /** 沈没の表示を始める(t は描画の時計) */
+  sink(e: { x: number; z: number; h: number; hull: string; owner: number }, t: number): void {
+    this.ghosts.push({ x: e.x, z: e.z, h: e.h, hull: e.hull as HullId, owner: e.owner, t0: t, side: (e.x * 7.13 + e.z * 3.7) % 2 > 1 ? 1 : -1 });
+  }
+
   /** alpha = 前の刻みから今の刻みまでの割合(0〜1) */
   draw(ships: readonly Ship[], alpha: number, waves: readonly Wave[], t: number, focus: THREE.Vector3): void {
     const counts = new Map<HullId, number>();
@@ -116,6 +123,21 @@ export class FleetView {
       this.drawn.set(s.id, p);
       this.wake.record(s.id, wx, wz, h, s.v, s.hull, t);
       wk.push({ id: s.id, x: wx, z: wz, h, v: s.v, hull: s.hull });
+    }
+    // 沈んでいく艦: 横に傾いて、艦首か艦尾から沈む
+    this.ghosts = this.ghosts.filter((g) => t - g.t0 < 6);
+    for (const g of this.ghosts) {
+      const k = (t - g.t0) / 6, hd = HULLS[g.hull];
+      const wx = g.x - this.half, wz = g.z - this.half;
+      const tilt = waveTilt(waves, wx, wz, g.h, hd.len, hd.beam * 2, t);
+      this.e.set(tilt.roll * 0.3 + g.side * Math.min(1.3, k * 2.2), -g.h, tilt.pitch * 0.3 - Math.min(0.5, k * 0.9));
+      this.q.setFromEuler(this.e);
+      this.m.compose(new THREE.Vector3(wx, tilt.y * 0.3 - k * k * 2.2, wz), this.q, new THREE.Vector3(1, 1, 1));
+      const mesh = this.meshes.get(g.hull)!;
+      const i = counts.get(g.hull) ?? 0;
+      counts.set(g.hull, i + 1);
+      mesh.setMatrixAt(i, this.m);
+      mesh.setColorAt(i, this.c.setHex(OWNER_COLORS[g.owner % 4]!).multiplyScalar(1 - k * 0.6));
     }
     this.wake.update(wk, waves, t, focus);
     for (const [h, mesh] of this.meshes) {

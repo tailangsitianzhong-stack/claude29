@@ -32,3 +32,29 @@ export const HULL_IDS = Object.keys(HULLS) as HullId[];
 
 /** 舵が効く最低の速さ(最高速度に対する割合)。止まっていても、この速さで進んでいるとして曲がれる */
 export const STEERAGE = 0.3;
+
+/**
+ * 戦闘の値(初期値。docs/r4-combat.md)。27 の艦の強さの順(戦艦 > 巡洋艦 > 駆逐艦 > 哨戒艇)に合わせ、
+ * 距離は 27 のマス → u の換算(1 マス = 3 u)よりやや短めにして、画面に収まるようにしている。
+ * guns = 1 回の斉射の砲弾数、dmg = 1 発の威力、armor = 受けるとき 1 発ごとに引かれる量(最低 2 割は通る)。
+ */
+export interface CombatDef {
+  hp: number;
+  armor: number;
+  range: number;
+  guns: number;
+  dmg: number;
+  /** 再装填(秒) */
+  reload: number;
+}
+export const COMBAT: Readonly<Record<HullId, CombatDef>> = {
+  patrol: { hp: 60, armor: 0, range: 14, guns: 2, dmg: 3, reload: 2.0 },
+  destroyer: { hp: 110, armor: 1, range: 20, guns: 3, dmg: 5, reload: 2.5 },
+  cruiser: { hp: 220, armor: 4, range: 28, guns: 6, dmg: 9, reload: 3.5 },
+  battleship: { hp: 520, armor: 10, range: 38, guns: 8, dmg: 20, reload: 5.5 },
+};
+/** 母港 */
+export const BASE = { hp: 800, armor: 3, range: 26, guns: 4, dmg: 8, reload: 4, radius: 3.2 };
+/** 砲弾の速さ(u/s)と、散らばり(距離に対する割合) */
+export const SHELL_SPEED = 14;
+export const SPREAD = 0.045;

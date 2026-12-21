@@ -27,6 +27,10 @@ const CSS = `
 #gear{position:fixed;right:max(8px,env(safe-area-inset-right));top:max(8px,env(safe-area-inset-top));width:44px;height:44px;border:0;border-radius:12px;background:#06141fcc;color:#fff;font-size:22px;z-index:5;touch-action:manipulation}
 #panel{top:calc(max(8px,env(safe-area-inset-top)) + 50px)!important;display:none!important}
 #panel.open{display:grid!important}
+#endcard{position:fixed;inset:0;background:#000a;z-index:9;display:flex;align-items:center;justify-content:center;text-align:center}
+#endcard>div{background:#0b2233;padding:22px 28px;border-radius:14px}
+#endcard h2{margin:0 0 6px;font-size:28px}
+#endcard button{margin-top:10px;height:46px;padding:0 22px;border:0;border-radius:10px;background:#1f6b94;color:#fff;font-size:16px}
 #boxsel{position:fixed;border:1.5px dashed #9ff3ff;background:#9ff3ff22;z-index:3;pointer-events:none;display:none}
 @media (orientation:landscape){
   #bar{left:auto;width:min(520px,60vw);background:none}

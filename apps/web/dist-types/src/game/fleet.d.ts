@@ -19,9 +19,19 @@ export declare class FleetView {
     /** 描いた位置(選択の判定用)。id → 世界座標 */
     readonly drawn: Map<number, THREE.Vector3>;
     readonly wake: WakeView;
+    /** 沈んでいく艦(見た目だけ)。6 秒で消える */
+    private ghosts;
     constructor(half: number, max?: number);
     /** sim が 1 刻み進んだあとに呼ぶ */
     onTick(ships: readonly Ship[]): void;
+    /** 沈没の表示を始める(t は描画の時計) */
+    sink(e: {
+        x: number;
+        z: number;
+        h: number;
+        hull: string;
+        owner: number;
+    }, t: number): void;
     /** alpha = 前の刻みから今の刻みまでの割合(0〜1) */
     draw(ships: readonly Ship[], alpha: number, waves: readonly Wave[], t: number, focus: THREE.Vector3): void;
 }

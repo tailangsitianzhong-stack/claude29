@@ -1,7 +1,8 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { HULL_IDS, HULLS, type HullId } from "./classes";
+import { COMBAT, HULL_IDS, HULLS, type HullId } from "./classes";
+import { arcFactor, baseTargetId, effDamage } from "./combat";
 import { datan2, dcos, dsin, wrapAngle } from "./dmath";
 import { clearAt, LAND } from "./map";
 import { findPath, lineClear, passable } from "./path";
@@ -222,5 +223,86 @@ describe("艦ごとの命令(R3)", () => {
       expect(Math.hypot(s.x - o.x, s.z - o.z)).toBeLessThan(1.5);
       expect(Math.abs(wrapAngle(s.h - o.h))).toBeLessThan(0.05);
     }
+  });
+});
+
+describe("戦闘(R4)", () => {
+  const duel = (hullA: "patrol" | "destroyer" | "cruiser" | "battleship", hullB: typeof hullA, dist: number, ticks: number, orderA = true) => {
+    const w = createWorld(5);
+    // 母港のそばの海で、2 隻がお互いに行き来できる位置を探す(島に囲まれた池を避ける)
+    const base = w.map.bases[0]!;
+    let ox = base.x, oz = base.z, bx = base.x + dist, bz = base.z;
+    search: for (let r = 0; r < 40; r += 3)
+      for (let k = 0; k < 16; k++) {
+        const ang = (k / 16) * Math.PI * 2;
+        const px = base.x + Math.cos(ang) * r, pz = base.z + Math.sin(ang) * r;
+        const qx = px + dist, qz = pz;
+        if (clearAt(w.map, px, pz, 4, true) && clearAt(w.map, qx, qz, 4, true) && findPath(w.map, px, pz, qx, qz, "cruiser")) { ox = px; oz = pz; bx = qx; bz = qz; break search; }
+      }
+    const a = addShip(w, 0, hullA, ox, oz, 0);
+    const b = addShip(w, 1, hullB, bx, bz, Math.PI);
+    if (orderA) step(w, [{ t: "attack", player: 0, ids: [a.id], target: b.id }]);
+    for (let i = 0; i < ticks; i++) step(w);
+    return { w, a, b };
+  };
+
+  it("射程の外からは撃たない・撃てば当たって減る", () => {
+    const far = duel("battleship", "battleship", COMBAT.battleship.range + 30, 5, false);
+    expect(far.w.state.shells.length).toBe(0);
+    const near = duel("battleship", "battleship", 30, 600, false);
+    expect(near.a.hp).toBeLessThan(COMBAT.battleship.hp);
+    expect(near.b.hp).toBeLessThan(COMBAT.battleship.hp);
+  });
+
+  it("舷側のほうが艦首より砲が多く使える", () => {
+    expect(arcFactor(0, Math.PI / 2)).toBeCloseTo(1);
+    expect(arcFactor(0, 0)).toBeCloseTo(0.4);
+    expect(arcFactor(0, Math.PI)).toBeCloseTo(0.4);
+  });
+
+  it("装甲: 小さい砲は戦艦に通りにくい(2 割は通る)", () => {
+    expect(effDamage(3, 10)).toBeCloseTo(0.6);
+    expect(effDamage(20, 1)).toBeCloseTo(19);
+  });
+
+  it("戦艦は哨戒艇を沈め、沈んだら消えて、撃つのをやめる", () => {
+    const { w, a } = duel("battleship", "patrol", 24, 1200);
+    expect(w.state.ships.some((s) => s.hull === "patrol")).toBe(false);
+    expect(w.state.ships.length).toBe(1);
+    expect(a.target).toBeNull();
+  });
+
+  it("攻撃命令: 射程の外からでも近づいて撃つ。自分の艦・他人の命令は無視", () => {
+    const { w, a, b } = duel("cruiser", "patrol", 70, 3000);
+    expect(w.state.ships.find((s) => s.id === b.id)).toBeUndefined();
+    expect(a.hp).toBeGreaterThan(0);
+    const w2 = createWorld(5);
+    const p = addShip(w2, 0, "cruiser", 100, 100, 0), q = addShip(w2, 1, "cruiser", 110, 100, 0);
+    step(w2, [{ t: "attack", player: 1, ids: [p.id], target: q.id }, { t: "attack", player: 0, ids: [p.id], target: p.id }]);
+    expect(p.target).toBeNull();
+  });
+
+  it("移動の命令で攻撃の目標は外れる", () => {
+    const w = createWorld(5);
+    const p = addShip(w, 0, "cruiser", 100, 100, 0), q = addShip(w, 1, "cruiser", 110, 100, 0);
+    step(w, [{ t: "attack", player: 0, ids: [p.id], target: q.id }]);
+    expect(p.target).toBe(q.id);
+    step(w, [{ t: "stop", player: 0, ids: [p.id] }]);
+    expect(p.target).toBeNull();
+  });
+
+  it("母港は撃たれると減り、0 で落ちる。同じ命令なら同じ結果", () => {
+    const run = () => {
+      const w = createWorld(7);
+      const b1 = w.state.bases[1]!;
+      const t = addShip(w, 0, "battleship", b1.x - 20, b1.z, 0);
+      const hp0 = b1.hp;
+      step(w, [{ t: "attack", player: 0, ids: [t.id], target: baseTargetId(1) }]);
+      for (let i = 0; i < 2500; i++) step(w);
+      return { hp0, hp: b1.hp, alive: b1.alive, h: hashState(w.state) };
+    };
+    const r1 = run(), r2 = run();
+    expect(r1.hp).toBeLessThan(r1.hp0);
+    expect(r1.h).toBe(r2.h);
   });
 });

@@ -13,8 +13,15 @@ export declare class Overlay {
     private arrowPos;
     private slots;
     private ticks;
+    private ranges;
     constructor(half: number);
     showMarker(x: number, z: number, t: number): void;
+    /** 射程の輪(選んだ艦だけ)。世界座標 */
+    setRanges(rs: readonly {
+        x: number;
+        z: number;
+        r: number;
+    }[]): void;
     /** 矢印(世界座標)。from が null なら消す。w は軸の幅 */
     setArrow(from: {
         x: number;

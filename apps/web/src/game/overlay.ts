@@ -13,6 +13,7 @@ export class Overlay {
   private arrowPos = new Float32Array(7 * 3);
   private slots: THREE.InstancedMesh;
   private ticks: THREE.LineSegments;
+  private ranges: THREE.LineSegments;
 
   constructor(private half: number) {
     const ringMat = new THREE.MeshBasicMaterial({ color: 0x9ff3ff, transparent: true, opacity: 0.85, depthWrite: false });
@@ -33,12 +34,25 @@ export class Overlay {
     this.slots.count = 0; this.slots.frustumCulled = false; this.slots.renderOrder = 5;
     this.ticks = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0.9, depthWrite: false, depthTest: false }));
     this.ticks.frustumCulled = false; this.ticks.renderOrder = 5;
-    this.group.add(this.rings, this.lines, this.marker, this.arrow, this.slots, this.ticks);
+    this.ranges = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffa860, transparent: true, opacity: 0.55, depthWrite: false }));
+    this.ranges.frustumCulled = false; this.ranges.renderOrder = 3;
+    this.group.add(this.ranges, this.rings, this.lines, this.marker, this.arrow, this.slots, this.ticks);
   }
 
   showMarker(x: number, z: number, t: number): void {
     this.marker.position.set(x - this.half, 0.6, z - this.half);
     this.markerT = t; this.marker.visible = true;
+  }
+
+  /** 射程の輪(選んだ艦だけ)。世界座標 */
+  setRanges(rs: readonly { x: number; z: number; r: number }[]): void {
+    const seg: number[] = [], h = this.half, N = 72;
+    for (const c of rs) for (let i = 0; i < N; i++) {
+      const a0 = (i / N) * Math.PI * 2, a1 = ((i + 1) / N) * Math.PI * 2;
+      if (i % 2) continue; // 破線
+      seg.push(c.x - h + Math.cos(a0) * c.r, 0.4, c.z - h + Math.sin(a0) * c.r, c.x - h + Math.cos(a1) * c.r, 0.4, c.z - h + Math.sin(a1) * c.r);
+    }
+    this.ranges.geometry.setAttribute("position", new THREE.Float32BufferAttribute(seg, 3));
   }
 
   /** 矢印(世界座標)。from が null なら消す。w は軸の幅 */

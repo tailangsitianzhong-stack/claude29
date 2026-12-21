@@ -4,7 +4,8 @@
  * - 命令は「どの刻みで効くか」を持つ。オンライン(R11)では全員がその刻みに同じ命令を入れる。
  * - state は JSON にできる形だけ。map は seed から作り直せるので state に入れない。
  */
-import { HULLS, STEERAGE, type HullId } from "./classes";
+import { BASE, COMBAT, HULLS, STEERAGE, type HullId } from "./classes";
+import { combatStep, type Shell, type SimEvent } from "./combat";
 import { clamp, datan2, dcos, dlen, dsin, wrapAngle } from "./dmath";
 import { clearAt, generateTestMap, LAND, sampleDist, SHOAL, type MapData } from "./map";
 
@@ -48,7 +49,14 @@ export interface Ship {
   stuck: number;
   /** 着いたあと、止まったまま合わせる向き(null = なし)。曲がりきれなかった分だけをゆっくり直す */
   pivot: number | null;
+  /** 戦闘: 体力、次に撃てるまでの刻み、攻撃の目標(艦の id / 負 = 母港 / null)、目標を追っている最中か */
+  hp: number;
+  reload: number;
+  target: number | null;
+  chasing: boolean;
 }
+
+export interface Base { owner: number; x: number; z: number; hp: number; reload: number; alive: boolean }
 
 export interface GameState {
   tick: number;
@@ -56,6 +64,8 @@ export interface GameState {
   rng: Rng;
   nextId: number;
   ships: Ship[];
+  bases: Base[];
+  shells: Shell[];
 }
 
 export type Command =
@@ -63,6 +73,8 @@ export type Command =
   | { t: "stop"; player: number; ids: number[] }
   /** 艦ごとに行き先と向きを決める(展開・隊形・取り消し)。自分の艦にだけ効く */
   | { t: "moveEach"; player: number; orders: { id: number; x: number; z: number; h: number | null }[] }
+  /** 攻撃: target は艦の id、母港なら baseTargetId(持ち主) */
+  | { t: "attack"; player: number; ids: number[]; target: number }
   | { t: "spawn"; player: number; hull: HullId; x: number; z: number; h: number };
 
 /** 止まっている艦の位置(4 u の格子)。行き先が混んでいるとき、後から来た艦が手前で止まるために使う */
@@ -98,18 +110,20 @@ function goalCrowded(s: Ship, gx: number, gz: number): boolean {
 export interface World {
   map: MapData;
   state: GameState;
+  /** この刻みに起きたこと(表示用。state には入れない) */
+  events: SimEvent[];
 }
 
 export interface WorldOptions { mapSize?: number }
 
 export function createWorld(seed: number, opts: WorldOptions = {}): World {
   const map = generateTestMap(seed, opts.mapSize ?? 256);
-  const state: GameState = { tick: 0, seed, rng: makeRng(seed ^ 0x5eed), nextId: 1, ships: [] };
-  return { map, state };
+  const state: GameState = { tick: 0, seed, rng: makeRng(seed ^ 0x5eed), nextId: 1, ships: [], bases: map.bases.map((b, i) => ({ owner: i, x: b.x, z: b.z, hp: BASE.hp, reload: 0, alive: true })), shells: [] };
+  return { map, state, events: [] };
 }
 
 export function addShip(w: World, owner: number, hull: HullId, x: number, z: number, h: number): Ship {
-  const s: Ship = { id: w.state.nextId++, owner, hull, x, z, h: wrapAngle(h), v: 0, goal: null, path: [], pi: 0, needPath: false, stuck: 0, pivot: null };
+  const s: Ship = { id: w.state.nextId++, owner, hull, x, z, h: wrapAngle(h), v: 0, goal: null, path: [], pi: 0, needPath: false, stuck: 0, pivot: null, hp: COMBAT[hull].hp, reload: 0, target: null, chasing: false };
   w.state.ships.push(s);
   return s;
 }
@@ -139,21 +153,27 @@ function applyCommand(w: World, c: Command): void {
       const s = byId.get(o.id);
       if (!s || s.owner !== c.player) continue;
       s.goal = { x: o.x, z: o.z, h: o.h };
-      s.path = []; s.pi = 0; s.needPath = true; s.stuck = 0; s.pivot = null;
+      s.path = []; s.pi = 0; s.needPath = true; s.stuck = 0; s.pivot = null; s.target = null; s.chasing = false;
     }
     return;
   }
   const set = new Set(c.ids);
   const ships = st.ships.filter((s) => set.has(s.id) && s.owner === c.player);
   if (c.t === "stop") {
-    for (const s of ships) { s.goal = null; s.path = []; s.needPath = false; s.pivot = null; }
+    for (const s of ships) { s.goal = null; s.path = []; s.needPath = false; s.pivot = null; s.target = null; s.chasing = false; }
+    return;
+  }
+  if (c.t === "attack") {
+    const ok = c.target >= 0 ? st.ships.some((o) => o.id === c.target && o.owner !== c.player) : st.bases[-c.target - 1]?.alive === true && -c.target - 1 !== c.player;
+    if (!ok) return;
+    for (const s of ships) { s.target = c.target; s.chasing = false; s.goal = null; s.path = []; s.needPath = false; s.pivot = null; }
     return;
   }
   const targets = groupTargets(ships, c.x, c.z);
   ships.forEach((s, i) => {
     const t = targets[i]!;
     s.goal = { x: t.x, z: t.z, h: c.h ?? null };
-    s.path = []; s.pi = 0; s.needPath = true; s.stuck = 0; s.pivot = null;
+    s.path = []; s.pi = 0; s.needPath = true; s.stuck = 0; s.pivot = null; s.target = null; s.chasing = false;
   });
 }
 
@@ -418,6 +438,8 @@ export function step(w: World, cmds: readonly Command[] = []): void {
   for (const s of w.state.ships) advance(w, s);
   separate(w);
   eject(w);
+  w.events.length = 0;
+  combatStep(w);
   w.state.tick++;
 }
 
@@ -430,7 +452,10 @@ export function hashState(st: GameState): number {
   num(st.tick); mix(st.rng.s); num(st.nextId);
   for (const s of st.ships) {
     num(s.id); num(s.owner); num(s.x); num(s.z); num(s.h); num(s.v); num(s.pi); num(s.path.length); num(s.pivot ?? -9);
+    num(s.hp); num(s.reload); num(s.target ?? -999);
     for (const p of s.path) num(p);
   }
+  for (const b of st.bases) { num(b.hp); num(b.reload); mix(b.alive ? 1 : 0); }
+  for (const sh of st.shells) { num(sh.tx); num(sh.tz); num(sh.t1); num(sh.dmg); }
   return h >>> 0;
 }
