@@ -5,7 +5,7 @@ uniform float uTime;
 const vec3 HORIZON = vec3(.66,.80,.88);
 const vec3 ZENITH = vec3(.13,.36,.66);
 float hash21(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }
-float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*f*(f*(f*6.-15.)+10.);
   return mix(mix(hash21(i),hash21(i+vec2(1,0)),f.x), mix(hash21(i+vec2(0,1)),hash21(i+vec2(1,1)),f.x), f.y); }
 vec3 skyBase(vec3 d){
   float h = max(d.y,0.);

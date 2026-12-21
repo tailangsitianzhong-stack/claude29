@@ -86,7 +86,7 @@ void main(){
   // 光が波の薄いところを通り抜ける色(太陽側の波の背)
   body += vec3(.0,.18,.14) * pow(max(dot(n,uSunDir),0.), 2.) * hN * .6;
   // 浅瀬と岸: 明るい緑がかった色、岸に寄せる白波の帯
-  float shallow2 = (1. - smoothstep(0., .3, vShore.x)) * .55 + vShore.y * .35;
+  float shallow2 = (1. - smoothstep(0., .35, vShore.x)) * .6 + smoothstep(.25, .9, vShore.y) * .3;
   body = mix(body, vec3(.16,.52,.50), clamp(shallow2, 0., .8));
   vec3 col = mix(body, refl, F);
   float sp = pow(max(dot(R,uSunDir),0.), 500.);
@@ -94,10 +94,11 @@ void main(){
   // 白波: 波の頂と、海況が上がるほど増える
   float fn = vnoise(vWorld.xz*2.2 + uTime*.3);
   float ft = .88 - .17*uSea/8.;
-  float foam = smoothstep(ft, ft + .1, hN + vCrest*.4 + (fn-.5)*.22);
-  foam *= smoothstep(2., 5., uSea) * (1. - smoothstep(60., 220., dist)*.7);
-  float band = 1. - smoothstep(.03, .16, vShore.x);
-  float surf = band * smoothstep(.35, .95, sin(vShore.x*60. - uTime*1.6 + fn*3.)*.5 + .5) * (.55 + .45*fn);
+  float foam = smoothstep(ft, ft + .24, hN + vCrest*.4 + (fn-.5)*.3);
+  foam *= smoothstep(2., 5., uSea) * (1. - smoothstep(25., 130., dist)*.8);
+  float band = (1. - smoothstep(.02, .14, vShore.x)) * smoothstep(0., .008, vShore.x + .004);
+  float wash = smoothstep(.35, .9, sin(vShore.x*52. - uTime*1.4 + fn*2.2)*.5 + .5);
+  float surf = band * (.35 + .65*wash) * (.6 + .4*fn) + (1. - smoothstep(0., .012, vShore.x)) * .85;
   foam = max(foam, surf * (.6 + .4*smoothstep(0., 6., uSea)));
   col = mix(col, vec3(.93,.97,.98), clamp(foam,0.,1.)*.85);
   // 遠景は地平線の色へ溶かす
