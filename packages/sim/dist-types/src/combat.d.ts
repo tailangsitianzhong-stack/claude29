@@ -45,6 +45,19 @@ export type SimEvent = {
 } | {
     k: "baseDown";
     owner: number;
+} | {
+    k: "portBuilt";
+    mine: number;
+    owner: number;
+} | {
+    k: "portDown";
+    mine: number;
+} | {
+    k: "built";
+    id: number;
+    owner: number;
+    x: number;
+    z: number;
 };
 /** 命令で指す目標の番号: 0 以上 = 艦の id、負 = 母港(-(持ち主 + 1)) */
 export declare const baseTargetId: (owner: number) => number;

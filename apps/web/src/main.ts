@@ -1,12 +1,14 @@
 import * as THREE from "three";
-import { COMBAT, DT, HULL_IDS, HULLS, addShip, baseTargetId, clearAt, createWorld, dlen, hashState, step, type Command, type Ship, type World } from "@fleet/sim";
+import { COMBAT, COST, DT, ECON, HULL_IDS, HULLS, addShip, baseTargetId, berthsUsed, canAfford, clearAt, createWorld, dlen, hashState, popCap, popUsed, portTargetId, shipsInMine, step, type Command, type Ship, type World } from "@fleet/sim";
 import { CameraRig, PITCHES } from "./camera";
 import { FleetView, OWNER_COLORS } from "./game/fleet";
 import { Hud, vibrate } from "./hud/hud";
 import { Minimap } from "./hud/minimap";
 import { FORMATIONS, arrowOrders, formation, type FormationKind, type P, type Slot, type Unit } from "./input/formation";
 import { Gesture, arrowTip, type GestureEvent } from "./input/gesture";
+import { aiEconomy } from "./ai";
 import { Bars } from "./game/bars";
+import { MinesView } from "./game/mines";
 import { BasesView } from "./game/bases";
 import { Effects } from "./game/effects";
 import { Overlay } from "./game/overlay";
@@ -55,7 +57,17 @@ function spawnFleet(w: World, owner: number, count: number): void {
     addShip(w, owner, hull, x, z, toC);
   }
 }
-for (let p = 0; p < 4; p++) spawnFleet(world, p, 8);
+for (let p = 0; p < 4; p++) {
+  spawnFleet(world, p, 6);
+  // 採掘艦 2 隻(母港のすぐ前)
+  const b = world.map.bases[p]!, toC = Math.atan2(HALF - b.z, HALF - b.x);
+  for (let k = 0; k < 2; k++) {
+    for (let r = 3; r < 12; r += 1.5) {
+      const x = b.x + Math.cos(toC + (k ? 0.8 : -0.8)) * r, z = b.z + Math.sin(toC + (k ? 0.8 : -0.8)) * r;
+      if (clearAt(world.map, x, z, HULLS.miner.navR, false)) { addShip(world, p, "miner", x, z, toC); break; }
+    }
+  }
+}
 
 const pending: Command[] = [];
 let selected = new Set<number>();
@@ -75,8 +87,8 @@ function randomOrders(players: number[]): void {
 function aiAdvance(players: number[]): void {
   for (const p of players) {
     const foes = world.state.bases.filter((b) => b.alive && b.owner !== p && alive(b.owner));
-    const mine = world.state.ships.filter((s) => s.owner === p && !s.target).map((s) => s.id);
-    if (!foes.length || !mine.length) continue;
+    const mine = world.state.ships.filter((s) => s.owner === p && !s.target && s.hull !== "miner").map((s) => s.id);
+    if (!foes.length || mine.length < 6) continue;
     const b = foes[Math.floor(rnd() * foes.length)]!, own = world.state.bases[p]!;
     const dx = own.x - b.x, dz = own.z - b.z, d = Math.max(1, dlen(dx, dz));
     pending.push({ t: "move", player: p, ids: mine, x: b.x + (dx / d) * 36, z: b.z + (dz / d) * 36, h: null });
@@ -114,10 +126,11 @@ const fleet = new FleetView(HALF);
 const overlay = new Overlay(HALF);
 const effects = new Effects(HALF);
 const basesView = new BasesView(world.state.bases, HALF);
+const minesView = new MinesView(world.state.mines, HALF);
 const bars = new Bars();
 const sunLight = new THREE.DirectionalLight(0xfff3dc, 1.5);
 sunLight.position.copy(sunDir).multiplyScalar(50);
-scene.add(sky.mesh, water.mesh, terrain.mesh, fleet.group, basesView.group, overlay.group, effects.points, new THREE.AmbientLight(0xffffff, 1.0), sunLight);
+scene.add(sky.mesh, water.mesh, terrain.mesh, fleet.group, basesView.group, minesView.group, overlay.group, effects.points, new THREE.AmbientLight(0xffffff, 1.0), sunLight);
 
 let seaGoal = Number(q.get("sea") ?? 3), sea = seaGoal;
 const wind = THREE.MathUtils.degToRad(Number(q.get("wind") ?? 30));
@@ -149,7 +162,8 @@ function setQuality(i: number): void {
 const tapPick = Number(q.get("pick") ?? 34);
 const dragOff = Number(q.get("dragoff") ?? 40);
 const v3 = new THREE.Vector3();
-const HULL_SHORT: Record<string, string> = { battleship: "戦", cruiser: "巡", destroyer: "駆", patrol: "哨" };
+const HULL_SHORT: Record<string, string> = { battleship: "戦", cruiser: "巡", destroyer: "駆", patrol: "哨", miner: "採" };
+const HULL_NAME: Record<string, string> = { battleship: "戦艦", cruiser: "巡洋艦", destroyer: "駆逐艦", patrol: "哨戒艇", miner: "採掘艦" };
 function screenOf(s: Ship): { x: number; y: number } | null {
   const p = fleet.drawn.get(s.id);
   if (!p) return null;
@@ -172,6 +186,13 @@ function pickShip(px: number, py: number, own = true): Ship | null {
 function pickEnemy(px: number, py: number): number | null {
   const s = pickShip(px, py, false);
   if (s) return s.id;
+  const r0 = canvas.getBoundingClientRect();
+  for (const m of world.state.mines) {
+    if (m.portOwner < 0 || m.portOwner === ME) continue;
+    v3.set(m.x - HALF, 0.8, m.z - HALF).project(camera);
+    if (v3.z > 1) continue;
+    if (Math.hypot(r0.left + ((v3.x + 1) / 2) * r0.width - px, r0.top + ((1 - v3.y) / 2) * r0.height - py) < tapPick + 6) return portTargetId(m.id);
+  }
   for (const b of world.state.bases) {
     if (b.owner === ME || !b.alive) continue;
     v3.set(b.x - HALF, 0.8, b.z - HALF).project(camera);
@@ -185,7 +206,7 @@ function attack(target: number): void {
   const ids = [...selected];
   if (!ids.length) return;
   issue(ids, { t: "attack", player: ME, ids, target });
-  const o = target >= 0 ? world.state.ships.find((s) => s.id === target) : world.state.bases[-target - 1];
+  const o = target >= 0 ? world.state.ships.find((s) => s.id === target) : target <= -100 ? world.state.mines[-target - 100] : world.state.bases[-target - 1];
   if (o) overlay.showMarker(o.x, o.z, clock);
   vibrate(18);
 }
@@ -358,9 +379,18 @@ const hud = new Hud({
   all: () => { selected = new Set(mine().map((s) => s.id)); },
   clear: () => { selected.clear(); if (deploying) setDeploying(false); },
   formation: chooseFormation,
+  build: (hull) => {
+    const c = COST[hull as keyof typeof COST], p = world.state.players[ME]!;
+    if (p.queue.length >= ECON.queueMax) { hud.toast("待ち行列がいっぱいです"); return; }
+    if (!canAfford(p, c)) { hud.toast("資源が足りません"); return; }
+    if (popUsed(world, ME) + c.pop > popCap(world, ME)) { hud.toast("艦隊の上限です(港を建てると増えます)"); return; }
+    pending.push({ t: "build", player: ME, hull: hull as "patrol" });
+    vibrate(10);
+  },
+  cancelBuild: () => { pending.push({ t: "cancelBuild", player: ME }); },
 }, FORMATIONS);
 hud.setUndo(0);
-const minimap = new Minimap(world.map, OWNER_COLORS.map((c) => `#${c.toString(16).padStart(6, "0")}`), (x, z) => {
+const minimap = new Minimap(world.map, world.state.mines, OWNER_COLORS.map((c) => `#${c.toString(16).padStart(6, "0")}`), (x, z) => {
   rig.target.x = THREE.MathUtils.clamp(x - HALF, -rig.limit, rig.limit);
   rig.target.z = THREE.MathUtils.clamp(z - HALF, -rig.limit, rig.limit);
 });
@@ -376,6 +406,37 @@ function viewQuad(): P[] {
     if (g) out.push(g);
   }
   return out;
+}
+
+/** 資源の表示・建造の一覧・状況に応じたボタン(港を建てる / 強化) */
+let econKey = "";
+function updateEcon(): void {
+  const p = world.state.players[ME]!, used = popUsed(world, ME), cap = popCap(world, ME);
+  const res = `<b style="color:#f2c14e">金 ${Math.floor(p.gold)}</b>　<b style="color:#b9cbdc">鉄 ${Math.floor(p.iron)}</b>　<b style="color:${used >= cap ? "#f08a7a" : "#cfe"}">艦 ${used}/${cap}</b>`;
+  const items = (["patrol", "destroyer", "cruiser", "battleship", "miner"] as const).map((h) => {
+    const c = COST[h];
+    return { hull: h, name: HULL_NAME[h]!, cost: `金${c.gold} 鉄${c.iron}`, time: c.time, pop: c.pop, ok: canAfford(p, c) && used + c.pop <= cap && p.queue.length < ECON.queueMax };
+  });
+  const queue = p.queue.map((q, i) => ({ name: HULL_NAME[q.hull]!, frac: i === 0 ? 1 - q.left / (COST[q.hull].time * 10) : 0 }));
+  const view = { res, items, queue: queue.map((x) => ({ ...x, frac: Math.round(x.frac * 20) / 20 })), popText: `${used}/${cap}` };
+  const key = JSON.stringify(view);
+  if (key !== econKey) { econKey = key; hud.setEcon(view); }
+  // 状況に応じたボタン: 選んだ艦が空いた鉱区にいれば「港を建てる」、自分の港にいれば「強化」
+  let ctx: { label: string; fn: () => void; ok: boolean } | null = null;
+  const sel = selShips();
+  for (const m of world.state.mines) {
+    if (m.stock <= 0 || !sel.some((s) => dlen(s.x - m.x, s.z - m.z) < m.r)) continue;
+    if (m.portOwner === -1) {
+      ctx = { label: `港を建てる(金${ECON.portCost.gold} 鉄${ECON.portCost.iron})`, ok: canAfford(p, ECON.portCost), fn: () => { pending.push({ t: "buildPort", player: ME, mine: m.id }); vibrate(15); } };
+      break;
+    }
+    if (m.portOwner === ME && m.level < 3) {
+      const c = ECON.upgradeCost[m.level]!;
+      ctx = { label: `港を強化 Lv${m.level + 1}(金${c.gold} 鉄${c.iron})`, ok: canAfford(p, c), fn: () => { pending.push({ t: "upgradePort", player: ME, mine: m.id }); vibrate(15); } };
+      break;
+    }
+  }
+  hud.setCtx(ctx ? ctx.label : null, ctx ? () => { if (ctx!.ok) ctx!.fn(); else hud.toast("資源が足りません"); } : null, ctx?.ok ?? true);
 }
 
 /** 毎フレーム: 矢印・線の下見、選択の表示、小さな地図 */
@@ -399,9 +460,10 @@ function updateControls(now: number): void {
   if (sel.length) {
     const c: Record<string, number> = {};
     for (const s of sel) c[s.hull] = (c[s.hull] ?? 0) + 1;
-    const parts = ["battleship", "cruiser", "destroyer", "patrol"].filter((k) => c[k]).map((k) => `${HULL_SHORT[k]}${c[k]}`);
+    const parts = ["battleship", "cruiser", "destroyer", "patrol", "miner"].filter((k) => c[k]).map((k) => `${HULL_SHORT[k]}${c[k]}`);
     hud.setSelection(`選択 ${sel.length}隻(${parts.join(" ")})${deploying ? " ・ 展開: 線を引く" : ""}`);
   } else hud.setSelection("");
+  updateEcon();
   hud.update(clock);
   minimap.draw(now, world.state.ships, viewQuad(), selected);
 }
@@ -475,6 +537,13 @@ function handleEvents(): void {
       fleet.sink(e, clock);
       selected.delete(e.id);
       if (e.owner === ME) vibrate(40);
+    } else if (e.k === "portBuilt" && e.owner === ME) {
+      hud.toast("港ができました。採掘艦を入れると収入が入ります", 3);
+    } else if (e.k === "portDown") {
+      effects.splash(world.state.mines[e.mine]!.x - HALF, world.state.mines[e.mine]!.z - HALF, 0, 2);
+      hud.toast("港が落ちました", 2);
+    } else if (e.k === "built" && e.owner === ME) {
+      hud.toast("艦ができました", 1.4); vibrate(10);
     } else if (e.k === "baseDown") {
       const b = world.state.bases[e.owner]!;
       for (let i = 0; i < 6; i++) effects.splash(b.x - HALF + (rnd() - 0.5) * 4, b.z - HALF + (rnd() - 0.5) * 4, 0, 2);
@@ -504,7 +573,7 @@ function checkEnd(): void {
 const loadMs = performance.now() - loadT0;
 fleet.onTick(world.state.ships);
 let frames = 0, acc = 0, fps = 0, ms = 0, lastAdapt = 0, prev = performance.now(), clock = 0, simAcc = 0;
-let simMs = 0, simN = 0, simMax = 0, nextAi = 20;
+let simMs = 0, simN = 0, simMax = 0, nextAi = 70;
 const aiOn = !q.has("noai");
 function loop(now: number): void {
   requestAnimationFrame(loop);
@@ -518,7 +587,7 @@ function loop(now: number): void {
   let steps = 0;
   while (simAcc >= DT && steps < 4) {
     if (aiOn && world.state.tick / 10 >= nextAi) { aiAdvance([1, 2, 3]); nextAi += 25; }
-    if (aiOn && world.state.tick % 30 === 0) aiTargets([1, 2, 3]);
+    if (aiOn && world.state.tick % 30 === 0) { aiTargets([1, 2, 3]); aiEconomy(world, pending, [1, 2, 3]); }
     const a = performance.now();
     step(world, pending.splice(0));
     const d = performance.now() - a;
@@ -544,7 +613,8 @@ function loop(now: number): void {
   }
   effects.update(dt, world.state.shells, world.state.tick + alpha);
   basesView.update(world.state.bases, clock);
-  bars.draw(camera, world.state.ships, world.state.bases, fleet.drawn, selected, HALF);
+  minesView.update(clock);
+  bars.draw(camera, world.state.ships, world.state.bases, fleet.drawn, selected, HALF, world.state.mines, world);
   water.update(waves, sea, clock, rig.target, camera.position);
   sky.mat.uniforms.uTime!.value = clock;
   sky.mesh.position.copy(camera.position);
@@ -570,6 +640,6 @@ function loop(now: number): void {
 requestAnimationFrame(loop);
 
 // 確認用(Playwright から触る)
-(window as unknown as { __fleet: unknown }).__fleet = { world, selected: () => selected, simStep: (n: number) => { for (let i = 0; i < n; i++) { step(world, pending.splice(0)); fleet.onTick(world.state.ships); handleEvents(); } }, attack, pickEnemy, camera, rig, fleet, onTap, gesture, screenOf, setDeploying, chooseFormation, undo, pending };
+(window as unknown as { __fleet: unknown }).__fleet = { world, select: (ids: number[]) => { selected = new Set(ids); }, selected: () => selected, simStep: (n: number) => { for (let i = 0; i < n; i++) { step(world, pending.splice(0)); fleet.onTick(world.state.ships); handleEvents(); } }, attack, pickEnemy, camera, rig, fleet, onTap, gesture, screenOf, setDeploying, chooseFormation, undo, pending };
 
 if ("serviceWorker" in navigator && import.meta.env.PROD) navigator.serviceWorker.register("/sw.js").catch(() => {});

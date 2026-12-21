@@ -1,4 +1,4 @@
-import type { MapData, Ship } from "@fleet/sim";
+import type { MapData, Mine, Ship } from "@fleet/sim";
 
 /**
  * 小さな地図(左下)。地形は最初に一度だけ描き、艦の点と画面に映っている範囲(四角)は 10 回/秒 描き直す。
@@ -11,7 +11,7 @@ export class Minimap {
   private last = 0;
   private N: number;
 
-  constructor(map: MapData, private colors: string[], private onJump: (x: number, z: number) => void) {
+  constructor(map: MapData, private mines: readonly Mine[], private colors: string[], private onJump: (x: number, z: number) => void) {
     this.N = map.size;
     const N = map.size;
     // 地形: 1 マス 1 ピクセル
@@ -49,6 +49,11 @@ export class Minimap {
     const c = this.ctx, k = px / this.N;
     c.imageSmoothingEnabled = true;
     c.drawImage(this.terrain, 0, 0, px, px);
+    for (const mn of this.mines) {
+      if (mn.stock <= 0) continue;
+      c.fillStyle = mn.portOwner >= 0 ? (this.colors[mn.portOwner] ?? "#fff") : mn.kind === "gold" ? "#f2c14e" : mn.kind === "iron" ? "#b9cbdc" : "#dfb8ff";
+      c.beginPath(); c.arc(mn.x * k, mn.z * k, Math.max(2, mn.r * k * 0.45), 0, 6.283); c.fill();
+    }
     const d = Math.max(2, px / 70);
     for (const s of ships) {
       c.fillStyle = this.colors[s.owner] ?? "#fff";

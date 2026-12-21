@@ -78,6 +78,19 @@ const DESIGNS: Record<HullId, Design> = {
     mounts: [{ x: 0.3, y0: 0, face: 0, s: 1 }, { x: 0.17, y0: 0.2, face: 0, s: 1 }, { x: -0.31, y0: 0, face: 1, s: 1 }],
     turret: { r: 0.3, h: 0.22, n: 3, barrel: 0.95 },
   },
+  // 採掘艦: 角ばった広い船体、後ろに艦橋、前に荷役のクレーンと船倉の蓋(砲塔なし)
+  miner: {
+    B: 1.05, draft: 0.2, free: 0.2, sheer: 0.08, rake: 0.5, flare: 0.1,
+    hullCol: [0.42, 0.3, 0.26], deckCol: [0.34, 0.38, 0.36], supCol: [0.84, 0.82, 0.76], camo: false,
+    tiers: [
+      { x: -0.3, l: 0.17, w: 0.66, y0: 0, h: 0.26 }, { x: -0.3, l: 0.13, w: 0.5, y0: 0.26, h: 0.2 }, { x: -0.3, l: 0.07, w: 0.3, y0: 0.46, h: 0.1 },
+      { x: 0.12, l: 0.16, w: 0.62, y0: 0, h: 0.05, surf: 3 }, { x: -0.07, l: 0.16, w: 0.62, y0: 0, h: 0.05, surf: 3 }, { x: 0.31, l: 0.12, w: 0.5, y0: 0, h: 0.05, surf: 3 },
+    ],
+    funnels: [{ x: -0.37, y0: 0.2, h: 0.3, r: 0.07, rake: 0.1 }],
+    masts: [{ x: 0.2, y0: 0.05, h: 0.62, r: 0.022, yard: 0.5 }, { x: 0.02, y0: 0.05, h: 0.62, r: 0.022, yard: 0.5 }, { x: -0.3, y0: 0.56, h: 0.3, r: 0.012 }],
+    mounts: [],
+    turret: { r: 0.05, h: 0.05, n: 1, barrel: 0.1 },
+  },
 };
 
 type Rgb = [number, number, number];

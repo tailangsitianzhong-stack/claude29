@@ -6,7 +6,26 @@
  * - 下の右(命令の列の上): 隊形のチップ(展開中と、展開したあと 6 秒)
  * - 右上: ⚙(海況・画質などの調整パネルを開く)
  */
+export interface BuildItem {
+    hull: string;
+    name: string;
+    cost: string;
+    time: number;
+    pop: number;
+    ok: boolean;
+}
+export interface EconView {
+    res: string;
+    items: BuildItem[];
+    queue: {
+        name: string;
+        frac: number;
+    }[];
+    popText: string;
+}
 export interface HudActions {
+    build(hull: string): void;
+    cancelBuild(): void;
     deploy(): void;
     stop(): void;
     undo(): void;
@@ -24,6 +43,18 @@ export declare class Hud {
     private toastT;
     private formsUntil;
     readonly box: HTMLDivElement;
+    private resEl;
+    private ctxBtn;
+    private ctxFn;
+    private sheet;
+    private act;
+    private sheetOpen;
+    private sheetKey;
+    private toggleSheet;
+    /** 経済の表示(毎フレーム呼んでよい。変わったときだけ書き換える) */
+    setEcon(v: EconView): void;
+    /** 状況に応じたボタン(港を建てる・強化)。null で消す */
+    setCtx(label: string | null, fn: (() => void) | null, enabled?: boolean): void;
     constructor(act: HudActions, formations: {
         kind: string;
         name: string;

@@ -6,6 +6,8 @@
  */
 import { BASE, COMBAT, HULLS, STEERAGE, type HullId } from "./classes";
 import { combatStep, type Shell, type SimEvent } from "./combat";
+import { buildCmd, buildPortCmd, cancelBuildCmd, economyStep, newPlayers, upgradePortCmd, type Mine, type PlayerEcon } from "./economy";
+import { placeMines } from "./mines";
 import { clamp, datan2, dcos, dlen, dsin, wrapAngle } from "./dmath";
 import { clearAt, generateTestMap, LAND, sampleDist, SHOAL, type MapData } from "./map";
 
@@ -66,6 +68,8 @@ export interface GameState {
   ships: Ship[];
   bases: Base[];
   shells: Shell[];
+  mines: Mine[];
+  players: PlayerEcon[];
 }
 
 export type Command =
@@ -75,6 +79,10 @@ export type Command =
   | { t: "moveEach"; player: number; orders: { id: number; x: number; z: number; h: number | null }[] }
   /** 攻撃: target は艦の id、母港なら baseTargetId(持ち主) */
   | { t: "attack"; player: number; ids: number[]; target: number }
+  | { t: "build"; player: number; hull: HullId }
+  | { t: "cancelBuild"; player: number }
+  | { t: "buildPort"; player: number; mine: number }
+  | { t: "upgradePort"; player: number; mine: number }
   | { t: "spawn"; player: number; hull: HullId; x: number; z: number; h: number };
 
 /** 止まっている艦の位置(4 u の格子)。行き先が混んでいるとき、後から来た艦が手前で止まるために使う */
@@ -118,7 +126,7 @@ export interface WorldOptions { mapSize?: number }
 
 export function createWorld(seed: number, opts: WorldOptions = {}): World {
   const map = generateTestMap(seed, opts.mapSize ?? 256);
-  const state: GameState = { tick: 0, seed, rng: makeRng(seed ^ 0x5eed), nextId: 1, ships: [], bases: map.bases.map((b, i) => ({ owner: i, x: b.x, z: b.z, hp: BASE.hp, reload: 0, alive: true })), shells: [] };
+  const state: GameState = { tick: 0, seed, rng: makeRng(seed ^ 0x5eed), nextId: 1, ships: [], bases: map.bases.map((b, i) => ({ owner: i, x: b.x, z: b.z, hp: BASE.hp, reload: 0, alive: true })), shells: [], mines: placeMines(map), players: newPlayers(map.bases.length) };
   return { map, state, events: [] };
 }
 
@@ -157,6 +165,10 @@ function applyCommand(w: World, c: Command): void {
     }
     return;
   }
+  if (c.t === "build") { buildCmd(w, c.player, c.hull); return; }
+  if (c.t === "cancelBuild") { cancelBuildCmd(w, c.player); return; }
+  if (c.t === "buildPort") { buildPortCmd(w, c.player, c.mine); return; }
+  if (c.t === "upgradePort") { upgradePortCmd(w, c.player, c.mine); return; }
   const set = new Set(c.ids);
   const ships = st.ships.filter((s) => set.has(s.id) && s.owner === c.player);
   if (c.t === "stop") {
@@ -164,7 +176,10 @@ function applyCommand(w: World, c: Command): void {
     return;
   }
   if (c.t === "attack") {
-    const ok = c.target >= 0 ? st.ships.some((o) => o.id === c.target && o.owner !== c.player) : st.bases[-c.target - 1]?.alive === true && -c.target - 1 !== c.player;
+    const mi = -c.target - 100;
+    const ok = c.target >= 0 ? st.ships.some((o) => o.id === c.target && o.owner !== c.player)
+      : c.target <= -100 ? (st.mines[mi]?.portOwner ?? -1) >= 0 && st.mines[mi]!.portOwner !== c.player
+      : st.bases[-c.target - 1]?.alive === true && -c.target - 1 !== c.player;
     if (!ok) return;
     for (const s of ships) { s.target = c.target; s.chasing = false; s.goal = null; s.path = []; s.needPath = false; s.pivot = null; }
     return;
@@ -440,6 +455,7 @@ export function step(w: World, cmds: readonly Command[] = []): void {
   eject(w);
   w.events.length = 0;
   combatStep(w);
+  economyStep(w);
   w.state.tick++;
 }
 
@@ -456,6 +472,8 @@ export function hashState(st: GameState): number {
     for (const p of s.path) num(p);
   }
   for (const b of st.bases) { num(b.hp); num(b.reload); mix(b.alive ? 1 : 0); }
+  for (const p of st.players) { num(p.gold); num(p.iron); for (const q of p.queue) { mix(q.hull.length); num(q.left); } }
+  for (const m of st.mines) { num(m.stock); num(m.portOwner); num(m.level); num(m.hp); }
   for (const sh of st.shells) { num(sh.tx); num(sh.tz); num(sh.t1); num(sh.dmg); }
   return h >>> 0;
 }

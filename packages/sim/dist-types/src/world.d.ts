@@ -6,6 +6,7 @@
  */
 import { type HullId } from "./classes";
 import { type Shell, type SimEvent } from "./combat";
+import { type Mine, type PlayerEcon } from "./economy";
 import { type MapData } from "./map";
 import { type Rng } from "./rng";
 export declare const TICK_HZ = 10;
@@ -61,6 +62,8 @@ export interface GameState {
     ships: Ship[];
     bases: Base[];
     shells: Shell[];
+    mines: Mine[];
+    players: PlayerEcon[];
 }
 export type Command = {
     t: "move";
@@ -91,6 +94,21 @@ export type Command = {
     player: number;
     ids: number[];
     target: number;
+} | {
+    t: "build";
+    player: number;
+    hull: HullId;
+} | {
+    t: "cancelBuild";
+    player: number;
+} | {
+    t: "buildPort";
+    player: number;
+    mine: number;
+} | {
+    t: "upgradePort";
+    player: number;
+    mine: number;
 } | {
     t: "spawn";
     player: number;

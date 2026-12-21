@@ -93,7 +93,7 @@ export class FleetView {
       const kit = buildKit(h);
       this.kits.set(h, kit);
       const lod: THREE.InstancedMesh[] = kit.lod.map((g) => this.instanced(g, mat, max));
-      const tur = this.instanced(kit.turret.geo, mat, max * kit.mountPos.length);
+      const tur = this.instanced(kit.turret.geo, mat, max * Math.max(1, kit.mountPos.length));
       this.meshes.set(h, lod); this.turrets.set(h, tur);
       this.group.add(...lod, tur);
     }

@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { COMBAT, HULL_IDS, HULLS, type HullId } from "./classes";
 import { arcFactor, baseTargetId, effDamage } from "./combat";
+import { buildCmd, popCap, popUsed, portTargetId } from "./economy";
+import { COST, ECON } from "./classes";
 import { datan2, dcos, dsin, wrapAngle } from "./dmath";
 import { clearAt, LAND } from "./map";
 import { findPath, lineClear, passable } from "./path";
@@ -304,5 +306,83 @@ describe("戦闘(R4)", () => {
     const r1 = run(), r2 = run();
     expect(r1.hp).toBeLessThan(r1.hp0);
     expect(r1.h).toBe(r2.h);
+  });
+});
+
+describe("経済(R5)", () => {
+  it("鉱区: 母港のそばの小鉱区 2 + 大鉱区 2 が各勢力に、中央に大鉱脈。90° 回転で対称、母港から行ける", () => {
+    for (const seed of [1, 2, 3, 5, 9]) {
+      const w = createWorld(seed), N = w.map.size;
+      const ms = w.state.mines;
+      expect(ms.length % 4).toBe(w.state.mines.some((m) => m.kind === "both") ? 1 : 0);
+      const rot = (x: number, z: number) => ({ x: N - z, z: x });
+      const nonVein = ms.filter((m) => m.kind !== "both");
+      expect(nonVein.length).toBeGreaterThanOrEqual(12);
+      for (const m of nonVein) {
+        const r = rot(m.x, m.z);
+        expect(nonVein.some((o) => o.kind === m.kind && o.r === m.r && Math.abs(o.x - r.x) < 1e-6 && Math.abs(o.z - r.z) < 1e-6)).toBe(true);
+      }
+      for (const m of ms) expect(findPath(w.map, w.map.bases[0]!.x, w.map.bases[0]!.z, m.x, m.z, "cruiser")).not.toBeNull();
+    }
+  });
+
+  it("造船: 費用が引かれ、時間が経つと母港のそばに現れる。足りない・人口が足りないと造れない", () => {
+    const w = createWorld(3);
+    const p = w.state.players[0]!;
+    p.gold = 250; p.iron = 350;
+    expect(buildCmd(w, 0, "battleship")).toBe(true);
+    expect(p.gold).toBe(250 - COST.battleship.gold);
+    expect(buildCmd(w, 0, "battleship")).toBe(false); // 鉄が足りない
+    const n0 = w.state.ships.length;
+    for (let i = 0; i < (COST.battleship.time + 2) * TICK_HZ; i++) step(w);
+    expect(w.state.ships.length).toBe(n0 + 1);
+    expect(w.state.ships.at(-1)!.hull).toBe("battleship");
+    // 人口: 上限まで
+    p.gold = 9999; p.iron = 9999;
+    let ok = 0;
+    for (let i = 0; i < 40 && w.state.players[0]!.queue.length < ECON.queueMax; i++) ok += buildCmd(w, 0, "cruiser") ? 1 : 0;
+    expect(popUsed(w, 0)).toBeLessThanOrEqual(popCap(w, 0));
+    expect(ok).toBeGreaterThan(0);
+  });
+
+  it("港: 鉱区に自分の艦がいないと建てられない。採掘艦が着くと収入が入り、在庫が減る。港が落ちると止まる", () => {
+    const w = createWorld(3);
+    const m = w.state.mines.find((x) => x.kind === "gold")!;
+    step(w, [{ t: "buildPort", player: 0, mine: m.id }]);
+    expect(m.portOwner).toBe(-1);
+    const miner = addShip(w, 0, "miner", m.x, m.z, 0);
+    const p = w.state.players[0]!;
+    const g0 = p.gold, stock0 = m.stock;
+    step(w, [{ t: "buildPort", player: 0, mine: m.id }]);
+    expect(m.portOwner).toBe(0);
+    expect(p.gold).toBeLessThan(g0 - ECON.portCost.gold + 1e-9 + 1);
+    const g1 = p.gold;
+    for (let i = 0; i < 30 * TICK_HZ; i++) step(w);
+    // 30 秒 × 採掘艦 1 隻 × Lv1 の収入 + 母港の収入
+    expect(p.gold - g1).toBeGreaterThan(30 * ECON.rate[1]! * 0.9);
+    expect(m.stock).toBeLessThan(stock0);
+    // 艦隊の上限が港のぶん増える
+    expect(popCap(w, 0)).toBe(ECON.popBase + ECON.popPerPort);
+    // 敵の戦艦が港を撃つ
+    const foe = addShip(w, 1, "battleship", m.x + 20, m.z, Math.PI);
+    step(w, [{ t: "attack", player: 1, ids: [foe.id], target: portTargetId(m.id) }]);
+    for (let i = 0; i < 3000 && m.portOwner >= 0; i++) step(w);
+    expect(m.portOwner).toBe(-1);
+    void miner;
+    const g2 = p.gold;
+    for (let i = 0; i < 20 * TICK_HZ; i++) step(w);
+    expect(p.gold - g2).toBeLessThan(25);
+  });
+
+  it("同じ命令列なら経済も同じ結果", () => {
+    const run = () => {
+      const w = createWorld(4);
+      const m = w.state.mines.find((x) => x.kind === "iron")!;
+      addShip(w, 0, "miner", m.x, m.z, 0);
+      step(w, [{ t: "buildPort", player: 0, mine: m.id }, { t: "build", player: 0, hull: "destroyer" }]);
+      for (let i = 0; i < 800; i++) step(w);
+      return hashState(w.state);
+    };
+    expect(run()).toBe(run());
   });
 });

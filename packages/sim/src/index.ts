@@ -5,3 +5,5 @@ export * from "./path";
 export * from "./rng";
 export * from "./world";
 export * from "./combat";
+export * from "./economy";
+export * from "./mines";

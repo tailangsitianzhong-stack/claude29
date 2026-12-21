@@ -4,7 +4,8 @@
  * - 砲弾は飛ぶのに時間がかかり、動いている相手には「先読み」で撃つ。撃ったあとに針路を変えれば外れる。
  * - 命中は、着弾地点が相手の船体(長さの 45%)に入ったとき。散らばりは距離に比例。
  */
-import { BASE, COMBAT, HULLS, SHELL_SPEED, SPREAD } from "./classes";
+import { BASE, COMBAT, ECON, HULLS, SHELL_SPEED, SPREAD } from "./classes";
+import type { Mine } from "./economy";
 import { dcos, dlen, dsin, wrapAngle } from "./dmath";
 import { rnd } from "./rng";
 import { TICK_HZ, type Base, type Ship, type World } from "./world";
@@ -23,7 +24,10 @@ export type SimEvent =
   | { k: "miss"; x: number; z: number }
   | { k: "sunk"; id: number; x: number; z: number; h: number; hull: string; owner: number }
   | { k: "baseHit"; owner: number; x: number; z: number }
-  | { k: "baseDown"; owner: number };
+  | { k: "baseDown"; owner: number }
+  | { k: "portBuilt"; mine: number; owner: number }
+  | { k: "portDown"; mine: number }
+  | { k: "built"; id: number; owner: number; x: number; z: number };
 
 const CELL = 16;
 const SCAN_EVERY = 5;
@@ -84,6 +88,11 @@ function nearestEnemy(w: World, grid: Map<number, Ship[]>, owner: number, x: num
     const d = dlen(b.x - x, b.z - z);
     if (d <= range + BASE.radius && (!best || d < best.d)) best = { id: baseTargetId(b.owner), x: b.x, z: b.z, d };
   }
+  if (withBases) for (const m of w.state.mines) {
+    if (m.portOwner < 0 || m.portOwner === owner) continue;
+    const d = dlen(m.x - x, m.z - z);
+    if (d <= range && (!best || d < best.d)) best = { id: -(100 + m.id), x: m.x, z: m.z, d };
+  }
   return best;
 }
 
@@ -109,11 +118,14 @@ export function combatStep(w: World): void {
     const cd = COMBAT[s.hull];
     // 目標が消えた / 母港が落ちた → 解除
     if (s.target !== null) {
-      if (s.target >= 0 ? !byId.has(s.target) : !st.bases[-s.target - 1]?.alive) s.target = null;
+      const t = s.target;
+      const live = t >= 0 ? byId.has(t) : t <= -100 ? (st.mines[-t - 100]?.portOwner ?? -1) >= 0 : !!st.bases[-t - 1]?.alive;
+      if (!live) s.target = null;
     }
     let tgt: Tgt | null = null, tid: number | null = null;
     if (s.target !== null) {
       if (s.target >= 0) { const o = byId.get(s.target)!; tgt = { x: o.x, z: o.z, vx: dcos(o.h) * o.v, vz: dsin(o.h) * o.v }; }
+      else if (s.target <= -100) { const m = st.mines[-s.target - 100]!; tgt = { x: m.x, z: m.z, vx: 0, vz: 0 }; }
       else { const b = st.bases[-s.target - 1]!; tgt = { x: b.x, z: b.z, vx: 0, vz: 0 }; }
       const d = dlen(tgt.x - s.x, tgt.z - s.z);
       // 追う: 射程の 85% まで近づく。入ったら止まって、舷側を向ける
@@ -182,6 +194,14 @@ export function combatStep(w: World): void {
       const dmg = effDamage(sh.dmg, COMBAT[hitShip.hull].armor);
       hitShip.hp -= dmg;
       w.events.push({ k: "hit", x: sh.tx, z: sh.tz, id: hitShip.id, dmg });
+      continue;
+    }
+    let hitPort: Mine | null = null;
+    for (const m of st.mines) if (m.portOwner >= 0 && m.portOwner !== sh.owner && dlen(m.x - sh.tx, m.z - sh.tz) < ECON.portRadius) hitPort = m;
+    if (hitPort) {
+      hitPort.hp -= effDamage(sh.dmg, ECON.portArmor);
+      w.events.push({ k: "baseHit", owner: hitPort.portOwner, x: sh.tx, z: sh.tz });
+      if (hitPort.hp <= 0) { hitPort.portOwner = -1; hitPort.level = 0; hitPort.hp = 0; w.events.push({ k: "portDown", mine: hitPort.id }); }
       continue;
     }
     let hitBase: Base | null = null;
